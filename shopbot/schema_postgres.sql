@@ -20,6 +20,10 @@ CREATE TABLE IF NOT EXISTS products (
     stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
     reserved INTEGER NOT NULL DEFAULT 0 CHECK (reserved >= 0),
     photo_file_id TEXT,
+    colors_note TEXT NOT NULL DEFAULT '',
+    option_kind TEXT NOT NULL DEFAULT '',
+    option_choices TEXT NOT NULL DEFAULT '[]',
+    photo_paths TEXT NOT NULL DEFAULT '[]',
     is_active SMALLINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
@@ -29,6 +33,7 @@ CREATE TABLE IF NOT EXISTS cart_items (
     user_id BIGINT NOT NULL,
     product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
     qty INTEGER NOT NULL CHECK (qty > 0),
+    selected_option TEXT NOT NULL DEFAULT '',
     added_at BIGINT NOT NULL,
     PRIMARY KEY (user_id, product_id)
 );
@@ -93,7 +98,8 @@ CREATE TABLE IF NOT EXISTS order_items (
     unit_price_kopecks BIGINT NOT NULL,
     qty INTEGER NOT NULL,
     line_subtotal_kopecks BIGINT NOT NULL,
-    line_total_kopecks BIGINT NOT NULL
+    line_total_kopecks BIGINT NOT NULL,
+    selected_option TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS order_events (

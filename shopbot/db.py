@@ -17,6 +17,21 @@ except ImportError:  # SQLite-режим может работать и без �
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 POSTGRES_SCHEMA_PATH = Path(__file__).with_name("schema_postgres.sql")
 
+MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "products": (
+        ("colors_note", "TEXT NOT NULL DEFAULT ''"),
+        ("option_kind", "TEXT NOT NULL DEFAULT ''"),
+        ("option_choices", "TEXT NOT NULL DEFAULT '[]'"),
+        ("photo_paths", "TEXT NOT NULL DEFAULT '[]'"),
+    ),
+    "cart_items": (
+        ("selected_option", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    "order_items": (
+        ("selected_option", "TEXT NOT NULL DEFAULT ''"),
+    ),
+}
+
 if _psycopg is not None:
     DATABASE_ERRORS: tuple[type[BaseException], ...] = (sqlite3.Error, _psycopg.Error)
     INTEGRITY_ERRORS: tuple[type[BaseException], ...] = (
@@ -104,8 +119,29 @@ class Database:
             if self.is_postgres:
                 with self.transaction():
                     self.conn.execute(schema)
+                    self._migrate_columns()
             else:
                 self.conn.executescript(schema)
+                with self.transaction():
+                    self._migrate_columns()
+
+    def _migrate_columns(self) -> None:
+        for table, columns in MIGRATION_COLUMNS.items():
+            if self.is_postgres:
+                rows = self.conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = %s",
+                    (table,),
+                ).fetchall()
+                existing = {row["column_name"] for row in rows}
+            else:
+                rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+                existing = {row[1] for row in rows}
+            for name, definition in columns:
+                if name not in existing:
+                    self.conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
+                    )
 
     @contextmanager
     def transaction(self) -> Iterator[Any]:

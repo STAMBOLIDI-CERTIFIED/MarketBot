@@ -131,6 +131,20 @@ class State(str, Enum):
     ADMIN_CATEGORY_ADD = "admin_category_add"
 
 
+def _json_string_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed]
+
+
 @dataclass(slots=True)
 class Product:
     id: int
@@ -145,6 +159,10 @@ class Product:
     is_active: bool
     category_title: str = ""
     created_at: int = 0
+    colors_note: str = ""
+    option_kind: str = ""
+    option_choices: list[str] = field(default_factory=list)
+    photo_paths: list[str] = field(default_factory=list)
 
     @property
     def available(self) -> int:
@@ -154,8 +172,17 @@ class Product:
     def unit_price(self) -> int:
         return discounted_price(self.price_kopecks, self.discount_percent)
 
+    @property
+    def requires_option(self) -> bool:
+        return len(self.option_choices) > 1
+
+    @property
+    def option_label(self) -> str:
+        return "вариант" if self.option_kind == "variant" else "цвет"
+
     @classmethod
     def from_row(cls, row: Any) -> "Product":
+        keys = row.keys()
         return cls(
             id=row["id"],
             category_id=row["category_id"],
@@ -167,8 +194,18 @@ class Product:
             reserved=row["reserved"],
             photo_file_id=row["photo_file_id"],
             is_active=bool(row["is_active"]),
-            category_title=row["category_title"] if "category_title" in row.keys() else "",
-            created_at=row["created_at"] if "created_at" in row.keys() else 0,
+            category_title=row["category_title"] if "category_title" in keys else "",
+            created_at=row["created_at"] if "created_at" in keys else 0,
+            colors_note=row["colors_note"] if "colors_note" in keys else "",
+            option_kind=row["option_kind"] if "option_kind" in keys else "",
+            option_choices=(
+                _json_string_list(row["option_choices"])
+                if "option_choices" in keys
+                else []
+            ),
+            photo_paths=(
+                _json_string_list(row["photo_paths"]) if "photo_paths" in keys else []
+            ),
         )
 
 
@@ -187,6 +224,13 @@ class Category:
 class CartLine:
     product: Product
     qty: int
+    selected_option: str = ""
+
+    @property
+    def display_title(self) -> str:
+        if self.selected_option:
+            return f"{self.product.title} — {self.selected_option}"
+        return self.product.title
 
     @property
     def unit_price(self) -> int:
@@ -279,6 +323,13 @@ class OrderItem:
     qty: int
     line_subtotal_kopecks: int
     line_total_kopecks: int
+    selected_option: str = ""
+
+    @property
+    def display_title(self) -> str:
+        if self.selected_option:
+            return f"{self.title} — {self.selected_option}"
+        return self.title
 
     @property
     def line_discount_kopecks(self) -> int:
@@ -286,6 +337,7 @@ class OrderItem:
 
     @classmethod
     def from_row(cls, row: Any) -> "OrderItem":
+        keys = row.keys()
         return cls(
             id=row["id"],
             order_id=row["order_id"],
@@ -297,6 +349,7 @@ class OrderItem:
             qty=row["qty"],
             line_subtotal_kopecks=row["line_subtotal_kopecks"],
             line_total_kopecks=row["line_total_kopecks"],
+            selected_option=row["selected_option"] if "selected_option" in keys else "",
         )
 
 
