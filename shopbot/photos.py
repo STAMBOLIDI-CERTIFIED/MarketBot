@@ -12,6 +12,27 @@ from .models import Product
 
 logger = logging.getLogger(__name__)
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_local_photo(relative_path: str) -> Path | None:
+    candidate = (PROJECT_ROOT / relative_path).resolve()
+    try:
+        candidate.relative_to(PROJECT_ROOT.resolve())
+    except ValueError:
+        return None
+    if candidate.is_file() and candidate.stat().st_size > 0:
+        return candidate
+    return None
+
+
+def first_local_photo(product: Product) -> Path | None:
+    for relative_path in product.photo_paths:
+        path = resolve_local_photo(relative_path)
+        if path is not None:
+            return path
+    return None
+
 
 class PhotoCache:
     """Download Telegram product photos to a local cache for card rendering."""
@@ -26,19 +47,23 @@ class PhotoCache:
 
     async def paths(self, products: Sequence[Product]) -> dict[int, Path]:
         targets: dict[str, list[int]] = {}
+        mapping: dict[int, Path] = {}
         for product in products:
             file_id = (product.photo_file_id or "").strip()
             if file_id:
                 targets.setdefault(file_id, []).append(product.id)
+                continue
+            local = first_local_photo(product)
+            if local is not None:
+                mapping[product.id] = local
         if not targets:
-            return {}
+            return mapping
 
         file_ids = list(targets)
         results = await asyncio.gather(
             *(self._resolve(file_id) for file_id in file_ids),
             return_exceptions=True,
         )
-        mapping: dict[int, Path] = {}
         for file_id, result in zip(file_ids, results):
             if isinstance(result, Exception):
                 logger.warning("product photo cache failed: %s", result)

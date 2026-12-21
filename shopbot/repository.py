@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from .db import Database
-from .errors import StockError
+from .errors import CartError, StockError
 from .models import (
     CartLine,
     Category,
@@ -26,8 +26,20 @@ PRODUCT_FIELDS = {
     "discount_percent",
     "stock",
     "photo_file_id",
+    "colors_note",
+    "option_kind",
+    "option_choices",
+    "photo_paths",
     "is_active",
 }
+
+
+def _json_list(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "[]"
+    return json.dumps([str(item) for item in value], ensure_ascii=False)
 
 
 class Repository:
@@ -136,14 +148,19 @@ class Repository:
         discount_percent: int,
         stock: int,
         photo_file_id: str | None,
+        colors_note: str = "",
+        option_kind: str = "",
+        option_choices: list[str] | None = None,
+        photo_paths: list[str] | None = None,
     ) -> Product:
         now = now_ts()
         cur = self.db.execute(
             """
             INSERT INTO products(
                 category_id, title, description, price_kopecks, discount_percent,
-                stock, reserved, photo_file_id, is_active, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)
+                stock, reserved, photo_file_id, colors_note, option_kind,
+                option_choices, photo_paths, is_active, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?)
             RETURNING id
             """,
             (
@@ -154,6 +171,10 @@ class Repository:
                 discount_percent,
                 stock,
                 photo_file_id,
+                colors_note,
+                option_kind,
+                _json_list(option_choices),
+                _json_list(photo_paths),
                 now,
                 now,
             ),
@@ -175,6 +196,9 @@ class Repository:
             if product is None:
                 raise ValueError("product not found")
             return product
+        for key in ("option_choices", "photo_paths"):
+            if key in fields:
+                fields[key] = _json_list(fields[key])
         fields["updated_at"] = now_ts()
         assignments = ", ".join(f"{key} = ?" for key in fields)
         params = list(fields.values()) + [product_id]
@@ -195,7 +219,8 @@ class Repository:
     def cart_lines(self, user_id: int) -> list[CartLine]:
         rows = self.db.fetchall(
             """
-            SELECT p.*, c.title AS category_title, ci.qty AS cart_qty
+            SELECT p.*, c.title AS category_title, ci.qty AS cart_qty,
+                   ci.selected_option AS cart_option
             FROM cart_items ci
             JOIN products p ON p.id = ci.product_id
             LEFT JOIN categories c ON c.id = p.category_id
@@ -204,12 +229,26 @@ class Repository:
             """,
             (user_id,),
         )
-        return [CartLine(product=Product.from_row(row), qty=row["cart_qty"]) for row in rows]
+        return [
+            CartLine(
+                product=Product.from_row(row),
+                qty=row["cart_qty"],
+                selected_option=row["cart_option"] or "",
+            )
+            for row in rows
+        ]
 
     def cart_count(self, user_id: int) -> int:
         return int(self.db.scalar("SELECT COALESCE(SUM(qty), 0) FROM cart_items WHERE user_id = ?", (user_id,)) or 0)
 
-    def add_to_cart(self, user_id: int, product_id: int, qty: int = 1) -> tuple[int, int]:
+    def add_to_cart(
+        self,
+        user_id: int,
+        product_id: int,
+        qty: int = 1,
+        *,
+        selected_option: str = "",
+    ) -> tuple[int, int]:
         """Return (new_qty, available). Returns (0, 0) when unavailable."""
         now = now_ts()
         with self.db.transaction():
@@ -219,6 +258,12 @@ class Repository:
             available = product.available
             if available <= 0:
                 return 0, 0
+            option = (selected_option or "").strip()
+            if product.requires_option:
+                if option not in product.option_choices:
+                    raise CartError(f"Сначала выберите {product.option_label}.")
+            else:
+                option = ""
             row = self.db.fetchone(
                 "SELECT qty FROM cart_items WHERE user_id = ? AND product_id = ?",
                 (user_id, product_id),
@@ -227,12 +272,14 @@ class Repository:
             new_qty = min(99, available, current + max(1, qty))
             self.db.execute(
                 """
-                INSERT INTO cart_items(user_id, product_id, qty, added_at)
-                VALUES(?, ?, ?, ?)
+                INSERT INTO cart_items(user_id, product_id, qty, selected_option, added_at)
+                VALUES(?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, product_id)
-                DO UPDATE SET qty = excluded.qty, added_at = excluded.added_at
+                DO UPDATE SET qty = excluded.qty,
+                              selected_option = excluded.selected_option,
+                              added_at = excluded.added_at
                 """,
-                (user_id, product_id, new_qty, now),
+                (user_id, product_id, new_qty, option, now),
             )
             return new_qty, available
 
@@ -451,8 +498,9 @@ class Repository:
                 """
                 INSERT INTO order_items(
                     order_id, product_id, title, price_kopecks, discount_percent,
-                    unit_price_kopecks, qty, line_subtotal_kopecks, line_total_kopecks
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    unit_price_kopecks, qty, line_subtotal_kopecks, line_total_kopecks,
+                    selected_option
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_id,
@@ -464,6 +512,7 @@ class Repository:
                     line.qty,
                     line.subtotal,
                     line.total,
+                    line.selected_option,
                 ),
             )
             update = self.db.execute(
