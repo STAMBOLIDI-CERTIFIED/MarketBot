@@ -275,10 +275,12 @@ class ShopService:
                         cur = self.db.execute(
                             """
                             UPDATE products
-                            SET reserved = MAX(0, reserved - ?), stock = stock - ?, updated_at = ?
+                            SET reserved = CASE WHEN reserved >= ? THEN reserved - ? ELSE 0 END,
+                                stock = stock - ?,
+                                updated_at = ?
                             WHERE id = ? AND stock >= ?
                             """,
-                            (item.qty, item.qty, now, item.product_id, item.qty),
+                            (item.qty, item.qty, item.qty, now, item.product_id, item.qty),
                         )
                         if cur.rowcount != 1:
                             raise StockError(
@@ -507,10 +509,11 @@ class ShopService:
             self.db.execute(
                 """
                 UPDATE products
-                SET reserved = MAX(0, reserved - ?), updated_at = ?
+                SET reserved = CASE WHEN reserved >= ? THEN reserved - ? ELSE 0 END,
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (item.qty, now, item.product_id),
+                (item.qty, item.qty, now, item.product_id),
             )
 
     def _return_stock(self, order_id: int) -> None:
