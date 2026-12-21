@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from typing import Any
 
 from .db import Database
@@ -65,10 +64,13 @@ class Repository:
     def add_category(self, title: str) -> Category:
         now = now_ts()
         cur = self.db.execute(
-            "INSERT INTO categories(title, sort_order, is_active) VALUES(?, ?, 1)",
+            "INSERT INTO categories(title, sort_order, is_active) VALUES(?, ?, 1) RETURNING id",
             (title, now),
         )
-        return Category(id=int(cur.lastrowid), title=title, sort_order=now)
+        row = cur.fetchone()
+        if row is None:
+            raise RuntimeError("category was not created")
+        return Category(id=int(row["id"]), title=title, sort_order=now)
 
     # ---------- products ----------
 
@@ -142,6 +144,7 @@ class Repository:
                 category_id, title, description, price_kopecks, discount_percent,
                 stock, reserved, photo_file_id, is_active, created_at, updated_at
             ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)
+            RETURNING id
             """,
             (
                 category_id,
@@ -155,7 +158,10 @@ class Repository:
                 now,
             ),
         )
-        product = self.get_product(int(cur.lastrowid))
+        row = cur.fetchone()
+        if row is None:
+            raise RuntimeError("product was not created")
+        product = self.get_product(int(row["id"]))
         if product is None:
             raise RuntimeError("product was not created")
         return product
@@ -313,7 +319,10 @@ class Repository:
     def save_consent(self, user_id: int, version: str) -> int:
         now = now_ts()
         self.db.execute(
-            "INSERT OR REPLACE INTO consents(user_id, version, accepted_at) VALUES(?, ?, ?)",
+            """
+            INSERT INTO consents(user_id, version, accepted_at) VALUES(?, ?, ?)
+            ON CONFLICT(user_id, version) DO UPDATE SET accepted_at = excluded.accepted_at
+            """,
             (user_id, version, now),
         )
         return now
@@ -403,6 +412,7 @@ class Repository:
             ) VALUES(
                 NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?, ?, ?, ?
             )
+            RETURNING id
             """,
             (
                 user_id,
@@ -427,7 +437,10 @@ class Repository:
                 consent_at,
             ),
         )
-        order_id = int(cur.lastrowid)
+        row = cur.fetchone()
+        if row is None:
+            raise RuntimeError("order was not created")
+        order_id = int(row["id"])
         public_number = f"ORD-{order_id:06d}"
         self.db.execute(
             "UPDATE orders SET public_number = ? WHERE id = ?",
@@ -564,7 +577,7 @@ class Repository:
         )
         return [int(row["id"]) for row in rows]
 
-    def order_events(self, order_id: int) -> list[sqlite3.Row]:
+    def order_events(self, order_id: int) -> list[Any]:
         return self.db.fetchall(
             "SELECT * FROM order_events WHERE order_id = ? ORDER BY id",
             (order_id,),
@@ -585,7 +598,10 @@ class Repository:
 
     def mark_update_processed(self, update_id: int) -> None:
         self.db.execute(
-            "INSERT OR REPLACE INTO processed_updates(update_id, processed_at) VALUES(?, ?)",
+            """
+            INSERT INTO processed_updates(update_id, processed_at) VALUES(?, ?)
+            ON CONFLICT(update_id) DO UPDATE SET processed_at = excluded.processed_at
+            """,
             (update_id, now_ts()),
         )
         if update_id % 1000 == 0:
@@ -604,10 +620,13 @@ class Repository:
         for title, order in (("Смартфоны", 10), ("Ноутбуки", 20), ("Аксессуары", 30)):
             if title not in categories:
                 cur = self.db.execute(
-                    "INSERT INTO categories(title, sort_order, is_active) VALUES(?, ?, 1)",
+                    "INSERT INTO categories(title, sort_order, is_active) VALUES(?, ?, 1) RETURNING id",
                     (title, order),
                 )
-                categories[title] = Category(id=int(cur.lastrowid), title=title, sort_order=order)
+                row = cur.fetchone()
+                if row is None:
+                    raise RuntimeError("category was not created")
+                categories[title] = Category(id=int(row["id"]), title=title, sort_order=order)
         demo = [
             (
                 "Смартфоны",
