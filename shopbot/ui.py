@@ -47,6 +47,7 @@ from .models import (
 )
 from .money import format_rub
 from .phone import format_phone, phone_example
+from .photos import resolve_local_photo
 from .services import Summary
 from .utils import esc, fmt_date, fmt_dt, fmt_time, minutes_left, plural, truncate, username_text
 
@@ -269,7 +270,7 @@ def _order_items_table(items: list[OrderItem]) -> InputRichBlockTable:
     for item in items:
         rows.append(
             [
-                truncate(item.title, 40),
+                truncate(item.display_title, 40),
                 str(item.qty),
                 format_rub(item.price_kopecks),
                 format_rub(item.unit_price_kopecks),
@@ -508,22 +509,123 @@ def catalog_screen(
     )
 
 
-def product_screen(product: Product, qty: int, cart_count: int, back_data: str) -> Screen:
-    blocks: list[Any] = []
+def _product_photo_blocks(
+    product: Product,
+    photo_index: int,
+) -> tuple[list[Any], int, int]:
     if product.photo_file_id:
-        blocks.append(photo(product.photo_file_id))
+        return [photo(product.photo_file_id)], 1, 0
+    count = len(product.photo_paths)
+    if count == 0:
+        return [], 0, 0
+    index = min(max(0, photo_index), count - 1)
+    for offset in range(count):
+        candidate = (index + offset) % count
+        path = resolve_local_photo(product.photo_paths[candidate])
+        if path is None:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if data:
+            return [
+                photo(BufferedInputFile(data, filename=path.name))
+            ], count, candidate
+    return [], count, index
+
+
+def _option_blocks(
+    product: Product,
+    selected_option: str,
+) -> tuple[list[Any], list[list[Btn]]]:
+    blocks: list[Any] = []
+    rows: list[list[Btn]] = []
+    heading_text = "Доступные варианты:" if product.option_kind == "variant" else "Доступные цвета:"
+    if product.colors_note:
+        blocks.append(paragraph([bold(heading_text + " "), product.colors_note]))
+    if not product.requires_option:
+        return blocks, rows
+    if selected_option:
+        blocks.append(paragraph([bold("Выбрано: "), selected_option]))
+    else:
+        prompt = "Выберите вариант:" if product.option_kind == "variant" else "Выберите цвет:"
+        blocks.append(paragraph(bold(prompt)))
+    for index in range(0, len(product.option_choices), 2):
+        row: list[Btn] = []
+        for offset, choice in enumerate(product.option_choices[index : index + 2]):
+            choice_index = index + offset
+            row.append(
+                cb(
+                    choice,
+                    f"color:{product.id}:{choice_index}",
+                    "success" if choice == selected_option else None,
+                )
+            )
+        rows.append(row)
+    return blocks, rows
+
+
+def _photo_nav_row(
+    product: Product,
+    photo_index: int,
+    photo_count: int,
+) -> list[Btn] | None:
+    if photo_count <= 1:
+        return None
+    row: list[Btn] = []
+    if photo_index > 0:
+        row.append(cb("◀️", f"photo:{product.id}:{photo_index - 1}"))
+    else:
+        row.append(disabled("◀️"))
+    row.append(disabled(f"{photo_index + 1}/{photo_count}"))
+    if photo_index + 1 < photo_count:
+        row.append(cb("▶️", f"photo:{product.id}:{photo_index + 1}"))
+    else:
+        row.append(disabled("▶️"))
+    return row
+
+
+def product_screen(
+    product: Product,
+    qty: int,
+    cart_count: int,
+    back_data: str,
+    *,
+    selected_option: str = "",
+    photo_index: int = 0,
+) -> Screen:
+    if selected_option not in product.option_choices:
+        selected_option = ""
+    photo_blocks, photo_count, current_photo = _product_photo_blocks(product, photo_index)
+    blocks: list[Any] = list(photo_blocks)
     blocks.append(heading(product.title))
+    fallback_lines = [f"<b>{esc(product.title)}</b>"]
     if product.description:
         blocks.append(paragraph(truncate(product.description, 900)))
-    buttons: list[list[Btn]] = []
+        fallback_lines.append(esc(truncate(product.description, 700)))
+    option_blocks, buttons = _option_blocks(product, selected_option)
+    blocks.extend(option_blocks)
+    if product.colors_note:
+        heading_text = (
+            "Доступные варианты" if product.option_kind == "variant" else "Доступные цвета"
+        )
+        fallback_lines.append(f"{heading_text}: {esc(product.colors_note)}")
+    if product.requires_option:
+        if selected_option:
+            fallback_lines.append(f"Выбрано: {esc(selected_option)}")
+        else:
+            fallback_lines.append(
+                "Выберите вариант." if product.option_kind == "variant" else "Выберите цвет."
+            )
+    photo_nav = _photo_nav_row(product, current_photo, photo_count)
     if product.price_kopecks <= 0:
         blocks.append(paragraph([bold("Цена по запросу")]))
         blocks.append(paragraph("Стоимость уточняйте у продавца."))
         buttons.append([cb("💬 Уточнить цену", "help")])
+        if photo_nav is not None:
+            buttons.append(photo_nav)
         buttons.append([cb("Назад", back_data), cb(f"Корзина ({cart_count})", "cart")])
-        fallback_lines = [f"<b>{esc(product.title)}</b>"]
-        if product.description:
-            fallback_lines.append(esc(truncate(product.description, 700)))
         fallback_lines.extend(["Цена по запросу", "Стоимость уточняйте у продавца."])
         return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback_lines))
     if product.discount_percent > 0:
@@ -559,13 +661,15 @@ def product_screen(product: Product, qty: int, cart_count: int, back_data: str) 
                 cb("+", f"qty:{product.id}:{1}"),
             ]
         )
-        buttons.append([cb("В корзину", f"add:{product.id}", "success")])
+        if product.requires_option and not selected_option:
+            buttons.append([disabled(f"Сначала выберите {product.option_label}")])
+        else:
+            buttons.append([cb("В корзину", f"add:{product.id}", "success")])
     else:
         buttons.append([disabled("Нет в наличии")])
+    if photo_nav is not None:
+        buttons.append(photo_nav)
     buttons.append([cb("Назад", back_data), cb(f"Корзина ({cart_count})", "cart")])
-    fallback_lines = [f"<b>{esc(product.title)}</b>"]
-    if product.description:
-        fallback_lines.append(esc(truncate(product.description, 700)))
     fallback_lines.append(f"Цена: {esc(format_rub(product.unit_price))}")
     if product.discount_percent:
         fallback_lines.append(
@@ -600,7 +704,7 @@ def cart_screen(
     for line in cart.lines:
         rows.append(
             [
-                truncate(line.product.title, 36),
+                truncate(line.display_title, 36),
                 str(line.qty),
                 _price_with_old(line.product),
                 format_rub(line.total),
@@ -637,7 +741,7 @@ def cart_screen(
     fallback = ["<b>Корзина</b>"]
     for line in cart.lines:
         fallback.append(
-            f"• {esc(line.product.title)} × {line.qty} = {esc(format_rub(line.total))}"
+            f"• {esc(line.display_title)} × {line.qty} = {esc(format_rub(line.total))}"
         )
     fallback.append(f"Без скидки: {esc(format_rub(cart.subtotal))}")
     fallback.append(f"Скидка: {esc(format_rub(cart.discount))}")
@@ -801,7 +905,7 @@ def summary_screen(
     for line in summary.cart.lines:
         rows.append(
             [
-                truncate(line.product.title, 36),
+                truncate(line.display_title, 36),
                 str(line.qty),
                 format_rub(line.product.unit_price),
                 format_rub(line.total),
@@ -828,7 +932,7 @@ def summary_screen(
     fallback = ["<b>Проверьте заказ</b>"]
     for line in summary.cart.lines:
         fallback.append(
-            f"• {esc(line.product.title)} × {line.qty} = {esc(format_rub(line.total))}"
+            f"• {esc(line.display_title)} × {line.qty} = {esc(format_rub(line.total))}"
         )
     fallback.append(f"Без скидки: {esc(format_rub(summary.totals.subtotal))}")
     fallback.append(f"Скидка: {esc(format_rub(summary.totals.discount))}")

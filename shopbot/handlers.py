@@ -20,6 +20,7 @@ from .models import (
     DeliveryMethod,
     Order,
     OrderStatus,
+    Product,
     State,
 )
 from .photos import PhotoCache
@@ -427,6 +428,12 @@ class BotHandlers:
             page = _int(parts[2]) if len(parts) > 2 else 1
             await self._show_product(ctx, _int(parts[1]), catalog_page=page)
             return
+        if data.startswith("color:"):
+            await self._select_option(ctx, data)
+            return
+        if data.startswith("photo:"):
+            await self._change_product_photo(ctx, data)
+            return
         if data.startswith("qty:"):
             await self._change_product_qty(ctx, data)
             return
@@ -502,6 +509,38 @@ class BotHandlers:
         else:
             await self._respond(ctx, screen, State.CART.value, data)
 
+    def _product_view(
+        self,
+        ctx: Ctx,
+        product: Product,
+        data: dict[str, Any],
+        *,
+        photo_index: int | None = None,
+    ) -> ui.Screen:
+        qty_map = dict(data.get("qty") or {})
+        qty = int(qty_map.get(str(product.id), 1))
+        qty = max(1, min(qty, product.available or 1))
+        qty_map[str(product.id)] = qty
+        data["qty"] = qty_map
+        page = max(1, int(data.get("catalog_page", 1)))
+        data["catalog_page"] = page
+        selected_map = dict(data.get("selected_options") or {})
+        selected = str(selected_map.get(str(product.id), ""))
+        if selected not in product.option_choices:
+            selected = ""
+        photos = dict(data.get("product_photos") or {})
+        if photo_index is not None:
+            photos[str(product.id)] = max(0, photo_index)
+            data["product_photos"] = photos
+        return ui.product_screen(
+            product,
+            qty,
+            self._cart_count(ctx),
+            f"catalog:{page}",
+            selected_option=selected,
+            photo_index=int(photos.get(str(product.id), 0)),
+        )
+
     async def _show_product(
         self,
         ctx: Ctx,
@@ -513,14 +552,42 @@ class BotHandlers:
         if product is None or not product.is_active:
             raise CallbackAlert("Товар недоступен.")
         data = self._data(ctx)
-        qty_map = dict(data.get("qty") or {})
-        qty = int(qty_map.get(str(product_id), 1))
-        qty = max(1, min(qty, product.available or 1))
-        qty_map[str(product_id)] = qty
-        data["qty"] = qty_map
-        page = max(1, catalog_page)
-        data["catalog_page"] = page
-        screen = ui.product_screen(product, qty, self._cart_count(ctx), f"catalog:{page}")
+        data["catalog_page"] = max(1, catalog_page)
+        screen = self._product_view(ctx, product, data, photo_index=0)
+        await self._respond(ctx, screen, State.PRODUCT.value, data)
+
+    async def _select_option(self, ctx: Ctx, callback_data: str) -> None:
+        parts = callback_data.split(":")
+        if len(parts) != 3:
+            raise CallbackAlert("Кнопка устарела. Откройте меню заново.")
+        product_id = _int(parts[1])
+        choice_index = _int(parts[2])
+        product = self.repo.get_product(product_id)
+        if product is None or not product.is_active:
+            raise CallbackAlert("Товар недоступен.")
+        if choice_index < 0 or choice_index >= len(product.option_choices):
+            raise CallbackAlert("Такой вариант недоступен.")
+        data = self._data(ctx)
+        selected_map = dict(data.get("selected_options") or {})
+        selected_map[str(product_id)] = product.option_choices[choice_index]
+        data["selected_options"] = selected_map
+        screen = self._product_view(ctx, product, data)
+        await self._respond(ctx, screen, State.PRODUCT.value, data)
+
+    async def _change_product_photo(self, ctx: Ctx, callback_data: str) -> None:
+        parts = callback_data.split(":")
+        if len(parts) != 3:
+            raise CallbackAlert("Кнопка устарела. Откройте меню заново.")
+        product_id = _int(parts[1])
+        photo_index = _int(parts[2])
+        product = self.repo.get_product(product_id)
+        if product is None or not product.is_active:
+            raise CallbackAlert("Товар недоступен.")
+        count = 1 if product.photo_file_id else len(product.photo_paths)
+        if count <= 0 or photo_index < 0 or photo_index >= count:
+            raise CallbackAlert("Фото недоступно.")
+        data = self._data(ctx)
+        screen = self._product_view(ctx, product, data, photo_index=photo_index)
         await self._respond(ctx, screen, State.PRODUCT.value, data)
 
     async def _change_product_qty(self, ctx: Ctx, data: str) -> None:
@@ -538,25 +605,30 @@ class BotHandlers:
         limit = max(1, product.available)
         qty_map[str(product_id)] = max(1, min(limit, current + delta))
         session_data["qty"] = qty_map
-        page = max(1, int(session_data.get("catalog_page", 1)))
-        screen = ui.product_screen(
-            product,
-            qty_map[str(product_id)],
-            self._cart_count(ctx),
-            f"catalog:{page}",
-        )
+        screen = self._product_view(ctx, product, session_data)
         await self._respond(ctx, screen, State.PRODUCT.value, session_data)
 
     async def _add_to_cart(self, ctx: Ctx, product_id: int) -> None:
-        data = self._data(ctx)
-        qty = int((data.get("qty") or {}).get(str(product_id), 1))
-        new_qty, available = self.repo.add_to_cart(ctx.user_id, product_id, max(1, qty))
+        session_data = self._data(ctx)
+        qty = int((session_data.get("qty") or {}).get(str(product_id), 1))
+        selected_map = dict(session_data.get("selected_options") or {})
+        selected = str(selected_map.get(str(product_id), ""))
+        new_qty, available = self.repo.add_to_cart(
+            ctx.user_id,
+            product_id,
+            max(1, qty),
+            selected_option=selected,
+        )
         if new_qty <= 0 or available <= 0:
             raise CallbackAlert("Этого товара нет в наличии.")
-        session_data = dict(data)
         qty_map = dict(session_data.get("qty") or {})
         qty_map[str(product_id)] = new_qty
         session_data["qty"] = qty_map
+        selected_map.pop(str(product_id), None)
+        session_data["selected_options"] = selected_map
+        photos = dict(session_data.get("product_photos") or {})
+        photos.pop(str(product_id), None)
+        session_data["product_photos"] = photos
         cart = self.service.get_cart(ctx.user_id)
         await self._respond_new(
             ctx,
