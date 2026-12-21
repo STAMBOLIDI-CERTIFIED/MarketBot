@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from aiogram.types import CallbackQuery, Message
 
 from . import ui
 from .config import Settings
+from .db import DATABASE_ERRORS, INTEGRITY_ERRORS
 from .errors import CartError, OrderError, ShopError, StockError, ValidationError
 from .models import (
     Customer,
@@ -1556,7 +1556,7 @@ class BotHandlers:
                 stock=int(draft.get("stock", 0)),
                 photo_file_id=draft.get("photo_file_id"),
             )
-        except (KeyError, ValueError, sqlite3.Error):
+        except (KeyError, ValueError) + DATABASE_ERRORS:
             logger.exception("failed to create product")
             await self._respond_new(
                 ctx,
@@ -1669,7 +1669,7 @@ class BotHandlers:
             return
         try:
             self.repo.add_category(title)
-        except sqlite3.IntegrityError:
+        except INTEGRITY_ERRORS:
             await self._respond_new(
                 ctx,
                 ui.admin_category_add_screen(error="Категория с таким названием уже есть."),
