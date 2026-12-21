@@ -105,7 +105,7 @@ async def main() -> None:
     settings.require_runtime()
     setup_logging(settings.log_level)
 
-    db = Database(settings.db_path)
+    db = Database(settings.db_path, database_url=settings.database_url)
     db.initialize()
     repo = Repository(db)
     if settings.seed_demo:

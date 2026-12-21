@@ -41,3 +41,9 @@ def test_banner_paths_load_from_env(monkeypatch, tmp_path):
     settings = Settings.load(env_file=tmp_path / "missing.env")
     assert settings.menu_banner_path == Path("assets/menu_banner.png")
     assert settings.catalog_banner_path == Path("assets/catalog_banner.png")
+
+
+def test_database_url_loads_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", " postgresql://user@localhost:5432/shop ")
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.database_url == "postgresql://user@localhost:5432/shop"

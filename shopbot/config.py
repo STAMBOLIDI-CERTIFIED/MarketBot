@@ -39,6 +39,7 @@ class Settings:
     shop_name: str = "Магазин техники"
     bot_username: str = ""
     db_path: Path = Path("data/shop.db")
+    database_url: str = ""
     timezone: str = "Europe/Samara"
     log_level: str = "INFO"
     reserve_minutes: int = 30
@@ -78,6 +79,7 @@ class Settings:
             shop_name=(env.get("SHOP_NAME") or "Магазин техники").strip(),
             bot_username=(env.get("BOT_USERNAME") or "").strip().lstrip("@"),
             db_path=db_path,
+            database_url=(env.get("DATABASE_URL") or "").strip(),
             timezone=(env.get("TIMEZONE") or "Europe/Samara").strip(),
             log_level=(env.get("LOG_LEVEL") or "INFO").strip().upper(),
             reserve_minutes=max(1, _env_int(env, "RESERVE_MINUTES", 30)),
