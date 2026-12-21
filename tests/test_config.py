@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+from shopbot.config import Settings
+
+
+def test_owner_contact_url_for_user():
+    settings = Settings()
+    assert settings.owner_contact_url_for_user(42, "@buyer") == "https://t.me/buyer"
+    assert settings.owner_contact_url_for_user(42, "") == "tg://user?id=42"
+
+
+def test_bot_link_requires_username():
+    assert Settings(bot_username="shopbot").bot_link() == "https://t.me/shopbot?start=continue"
+    assert Settings().bot_link() == ""
+
+
+def test_payment_configured():
+    assert Settings(payment_recipient="ИП", payment_card="1234").payment_configured()
+    assert not Settings().payment_configured()
+
+
+def test_data_dir_sets_default_db_path(monkeypatch, tmp_path):
+    monkeypatch.delenv("DB_PATH", raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.db_path == tmp_path / "shop.db"
+
+
+def test_db_path_overrides_data_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "custom.db"))
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.db_path == tmp_path / "custom.db"

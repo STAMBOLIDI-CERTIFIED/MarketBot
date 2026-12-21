@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import asyncio
+
+from shopbot import ui
+from shopbot.handlers import BotHandlers, Ctx
+from shopbot.models import OrderStatus
+
+
+class FakeMessage:
+    def __init__(self, message_id: int) -> None:
+        self.message_id = message_id
+
+
+class FakeRenderer:
+    def __init__(self) -> None:
+        self.message_id = 100
+        self.sent: list[tuple[int, int | None, ui.Screen]] = []
+        self.edited: list[tuple[int, int, ui.Screen]] = []
+        self.owner_notices: list[ui.Screen] = []
+        self.buyer_notices: list[tuple[object, ui.Screen]] = []
+
+    async def send_screen(self, chat_id, topic_id, screen):
+        self.message_id += 1
+        self.sent.append((chat_id, topic_id, screen))
+        return FakeMessage(self.message_id)
+
+    async def edit_screen(self, chat_id, message_id, screen):
+        self.edited.append((chat_id, message_id, screen))
+        return True
+
+    async def notify_owner(self, screen):
+        self.owner_notices.append(screen)
+        self.message_id += 1
+        return FakeMessage(self.message_id)
+
+    async def notify_order(self, order, screen):
+        self.buyer_notices.append((order, screen))
+        return FakeMessage(self.message_id + 1)
+
+    async def forward_receipt(self, order, file_id, file_type):
+        return True
+
+
+def buyer_ctx(user_id: int = 1) -> Ctx:
+    return Ctx(
+        user_id=user_id,
+        username=f"buyer{user_id}",
+        full_name="Иван Петров",
+        chat_id=1000 + user_id,
+        chat_type="private",
+        topic_id=None,
+        is_dm=False,
+        message_id=None,
+    )
+
+
+def owner_ctx(owner_id: int) -> Ctx:
+    return Ctx(
+        user_id=owner_id,
+        username="owner",
+        full_name="Продавец",
+        chat_id=owner_id,
+        chat_type="private",
+        topic_id=None,
+        is_dm=False,
+        message_id=None,
+    )
+
+
+def test_buyer_checkout_and_owner_fulfillment(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+
+    async def run():
+        ctx = buyer_ctx()
+        await handlers._route(ctx, f"add:{product.id}")
+        assert handlers._state(ctx) == "cart"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "checkout")
+        assert handlers._state(ctx) == "consent"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "consent:yes")
+        assert handlers._state(ctx) == "checkout_name"
+
+        ctx.message_id = None
+        await handlers._on_text(ctx, "Иван Петров")
+        assert handlers._state(ctx) == "checkout_phone"
+
+        await handlers._on_text(ctx, "+7 912 345-67-89")
+        assert handlers._state(ctx) == "checkout_city"
+
+        await handlers._on_text(ctx, "Москва")
+        assert handlers._state(ctx) == "checkout_address"
+
+        await handlers._on_text(ctx, "ул. Ленина, д. 1")
+        assert handlers._state(ctx) == "checkout_delivery"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "co:delivery:cdek")
+        assert handlers._state(ctx) == "checkout_comment"
+
+        ctx.message_id = None
+        await handlers._on_text(ctx, "Позвоните за час")
+        assert handlers._state(ctx) == "summary"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "co:confirm")
+        assert handlers._state(ctx) == "awaiting_payment"
+        assert len(renderer.owner_notices) == 1
+
+        order = service.user_orders(ctx.user_id)[0]
+        assert order.status == OrderStatus.AWAITING_PAYMENT.value
+        assert service.get_cart(ctx.user_id).is_empty
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, f"pay:{order.id}")
+        assert service.get_order_view(order.id)[0].status == OrderStatus.AWAITING_CONFIRMATION.value
+
+        await handlers._route(ctx, "orders:1")
+        assert handlers._state(ctx) == "orders"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, f"order:open:{order.id}")
+        assert handlers._state(ctx) == "order"
+
+        owner = owner_ctx(999)
+        await handlers._route(owner, f"owner:confirm:{order.id}")
+        assert service.get_order_view(order.id)[0].status == OrderStatus.CONFIRMED.value
+        assert renderer.buyer_notices
+
+        await handlers._route(owner, f"owner:assembling:{order.id}")
+        assert service.get_order_view(order.id)[0].status == OrderStatus.ASSEMBLING.value
+
+        await handlers._route(owner, f"owner:ship:{order.id}")
+        assert handlers._state(owner) == "admin_track"
+
+        owner.message_id = None
+        await handlers._on_text(owner, "TRACK-1")
+        assert service.get_order_view(order.id)[0].status == OrderStatus.SHIPPED.value
+        assert service.get_order_view(order.id)[0].track_number == "TRACK-1"
+
+        await handlers._route(owner, f"owner:delivered:{order.id}")
+        assert service.get_order_view(order.id)[0].status == OrderStatus.DELIVERED.value
+
+        await handlers._route(owner, "admin:menu")
+        assert handlers._state(owner) == "admin_menu"
+
+        await handlers._route(owner, "admin:orders:all:1")
+        assert handlers._state(owner) == "admin_orders"
+
+        owner.message_id = renderer.message_id
+        await handlers._route(owner, f"admin:order:{order.id}")
+        assert handlers._state(owner) == "admin_order"
+
+    asyncio.run(run())
+
+
+def test_catalog_callback_opens_catalog(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+
+    async def run():
+        ctx = buyer_ctx()
+        await handlers._route(ctx, "catalog")
+        assert handlers._state(ctx) == "catalog"
+        assert renderer.sent or renderer.edited
+
+    asyncio.run(run())
+
+
+def test_catalog_paginates_six_products_and_keeps_page_on_back(shop):
+    repo, service, settings, _db = shop
+    category = repo.categories()[0]
+    for index in range(5):
+        repo.create_product(
+            category_id=category.id,
+            title=f"Товар {index + 1}",
+            description="",
+            price_kopecks=10_000,
+            discount_percent=0,
+            stock=5,
+            photo_file_id=None,
+        )
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+
+    async def run():
+        ctx = buyer_ctx()
+        await handlers._route(ctx, "catalog")
+        assert handlers._state(ctx) == "catalog"
+        screen = renderer.sent[-1][2]
+        rows = screen.fallback_buttons if screen.fallback_buttons is not None else screen.buttons
+        buttons = [button for row in rows for button in row]
+        product_buttons = [
+            button
+            for button in buttons
+            if button.callback_data and button.callback_data.startswith("prod:")
+        ]
+        assert len(product_buttons) == 6
+        assert any(button.callback_data == "catalog:2" for button in buttons)
+        assert not any(
+            button.callback_data and button.callback_data.startswith("cat:")
+            for button in buttons
+        )
+
+        await handlers._route(ctx, "catalog:2")
+        assert handlers._state(ctx) == "catalog"
+        second_screen = renderer.sent[-1][2]
+        second_rows = (
+            second_screen.fallback_buttons
+            if second_screen.fallback_buttons is not None
+            else second_screen.buttons
+        )
+        second_buttons = [button for row in second_rows for button in row]
+        second_products = [
+            button
+            for button in second_buttons
+            if button.callback_data and button.callback_data.startswith("prod:")
+        ]
+        assert len(second_products) == 2
+        assert any(button.callback_data == "catalog:1" for button in second_buttons)
+        assert second_products[0].callback_data.endswith(":2")
+
+        await handlers._route(ctx, second_products[0].callback_data)
+        assert handlers._state(ctx) == "product"
+        product_screen = renderer.sent[-1][2]
+        product_callbacks = [
+            button.callback_data
+            for row in product_screen.buttons
+            for button in row
+        ]
+        assert "catalog:2" in product_callbacks
+
+    asyncio.run(run())

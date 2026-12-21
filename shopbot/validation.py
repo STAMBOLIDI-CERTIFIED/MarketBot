@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from .errors import ValidationError
+from .models import DeliveryMethod
+from .money import MoneyError, parse_rub_to_kopecks
+from .phone import normalize_phone
+from .utils import one_line
+
+
+def clean_text(raw: str, field: str, min_len: int, max_len: int) -> str:
+    value = one_line(raw or "")
+    if len(value) < min_len:
+        raise ValidationError(field, f"Слишком короткое значение. Минимум {min_len} символа.")
+    if len(value) > max_len:
+        raise ValidationError(field, f"Слишком длинное значение. Максимум {max_len} символов.")
+    return value
+
+
+def validate_name(raw: str) -> str:
+    return clean_text(raw, "name", 2, 80)
+
+
+def validate_city(raw: str) -> str:
+    return clean_text(raw, "city", 2, 80)
+
+
+def validate_address(raw: str) -> str:
+    return clean_text(raw, "address", 5, 300)
+
+
+def validate_comment(raw: str) -> str:
+    value = one_line(raw or "")
+    if len(value) > 500:
+        raise ValidationError("comment", "Комментарий длиннее 500 символов.")
+    return value
+
+
+def validate_phone(raw: str) -> str:
+    phone = normalize_phone(raw)
+    if not phone:
+        raise ValidationError(
+            "phone",
+            "Не удалось распознать номер. Пример: +7 912 345-67-89.",
+        )
+    return phone
+
+
+def validate_delivery(raw: str) -> str:
+    if raw not in {method.value for method in DeliveryMethod}:
+        raise ValidationError("delivery", "Выберите способ доставки кнопкой.")
+    return raw
+
+
+def validate_customer(data: dict[str, str]) -> dict[str, str]:
+    return {
+        "name": validate_name(data.get("name", "")),
+        "phone": validate_phone(data.get("phone", "")),
+        "city": validate_city(data.get("city", "")),
+        "address": validate_address(data.get("address", "")),
+        "delivery": validate_delivery(data.get("delivery", "")),
+        "comment": validate_comment(data.get("comment", "")),
+    }
+
+
+def validate_product_title(raw: str) -> str:
+    return clean_text(raw, "title", 2, 80)
+
+
+def validate_product_description(raw: str) -> str:
+    value = one_line(raw or "")
+    if len(value) < 3:
+        raise ValidationError("description", "Описание слишком короткое.")
+    if len(value) > 1000:
+        raise ValidationError("description", "Описание длиннее 1000 символов.")
+    return value
+
+
+def validate_price(raw: str) -> int:
+    try:
+        return parse_rub_to_kopecks(raw)
+    except MoneyError as exc:
+        raise ValidationError("price", str(exc)) from exc
+
+
+def validate_discount(raw: str) -> int:
+    text = (raw or "").strip().replace("%", "")
+    if not text:
+        return 0
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise ValidationError("discount", "Скидка должна быть целым числом от 0 до 100.") from exc
+    if not 0 <= value <= 100:
+        raise ValidationError("discount", "Скидка должна быть от 0 до 100.")
+    return value
+
+
+def validate_stock(raw: str) -> int:
+    try:
+        value = int((raw or "").strip())
+    except ValueError as exc:
+        raise ValidationError("stock", "Остаток должен быть целым числом.") from exc
+    if value < 0:
+        raise ValidationError("stock", "Остаток не может быть отрицательным.")
+    if value > 1_000_000:
+        raise ValidationError("stock", "Слишком большой остаток.")
+    return value
+
+
+def validate_track(raw: str) -> str:
+    return clean_text(raw, "track", 1, 100)
+
+
+def validate_category_title(raw: str) -> str:
+    return clean_text(raw, "category", 2, 40)

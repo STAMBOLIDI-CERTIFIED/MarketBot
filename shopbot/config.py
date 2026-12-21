@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+from dotenv import load_dotenv
+
+
+def _env_int(env: Mapping[str, str], key: str, default: int) -> int:
+    raw = (env.get(key) or "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be an integer") from exc
+
+
+def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
+    raw = (env.get(key) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+@dataclass(slots=True)
+class Settings:
+    bot_token: str = ""
+    owner_id: int = 0
+    owner_username: str = ""
+    channel_id: str = ""
+    shop_name: str = "Магазин техники"
+    bot_username: str = ""
+    db_path: Path = Path("data/shop.db")
+    timezone: str = "Europe/Samara"
+    log_level: str = "INFO"
+    reserve_minutes: int = 30
+    delivery_cdek_kopecks: int = 40_000
+    delivery_post_kopecks: int = 30_000
+    delivery_courier_kopecks: int = 50_000
+    free_delivery_from_kopecks: int = 0
+    payment_bank: str = ""
+    payment_recipient: str = ""
+    payment_card: str = ""
+    payment_phone: str = ""
+    privacy_url: str = ""
+    consent_version: str = "1"
+    support_url: str = ""
+    menu_banner_file_id: str = ""
+    catalog_banner_file_id: str = ""
+    admin_in_private_only: bool = True
+    seed_demo: bool = True
+    expiry_check_seconds: int = 30
+
+    delivery_prices: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, env_file: str | Path = ".env") -> "Settings":
+        load_dotenv(env_file)
+        env = os.environ
+        raw_db_path = (env.get("DB_PATH") or "").strip()
+        data_dir = Path((env.get("DATA_DIR") or "data").strip())
+        db_path = Path(raw_db_path) if raw_db_path else data_dir / "shop.db"
+        settings = cls(
+            bot_token=(env.get("BOT_TOKEN") or "").strip(),
+            owner_id=_env_int(env, "OWNER_ID", 0),
+            owner_username=(env.get("OWNER_USERNAME") or "").strip().lstrip("@"),
+            channel_id=(env.get("CHANNEL_ID") or "").strip(),
+            shop_name=(env.get("SHOP_NAME") or "Магазин техники").strip(),
+            bot_username=(env.get("BOT_USERNAME") or "").strip().lstrip("@"),
+            db_path=db_path,
+            timezone=(env.get("TIMEZONE") or "Europe/Samara").strip(),
+            log_level=(env.get("LOG_LEVEL") or "INFO").strip().upper(),
+            reserve_minutes=max(1, _env_int(env, "RESERVE_MINUTES", 30)),
+            delivery_cdek_kopecks=max(0, _env_int(env, "DELIVERY_CDEK_KOPECKS", 40_000)),
+            delivery_post_kopecks=max(0, _env_int(env, "DELIVERY_POST_KOPECKS", 30_000)),
+            delivery_courier_kopecks=max(0, _env_int(env, "DELIVERY_COURIER_KOPECKS", 50_000)),
+            free_delivery_from_kopecks=max(0, _env_int(env, "FREE_DELIVERY_FROM_KOPECKS", 0)),
+            payment_bank=(env.get("PAYMENT_BANK") or "").strip(),
+            payment_recipient=(env.get("PAYMENT_RECIPIENT") or "").strip(),
+            payment_card=(env.get("PAYMENT_CARD") or "").strip(),
+            payment_phone=(env.get("PAYMENT_PHONE") or "").strip(),
+            privacy_url=(env.get("PRIVACY_URL") or "").strip(),
+            consent_version=(env.get("CONSENT_VERSION") or "1").strip(),
+            support_url=(env.get("SUPPORT_URL") or "").strip(),
+            menu_banner_file_id=(env.get("MENU_BANNER_FILE_ID") or "").strip(),
+            catalog_banner_file_id=(env.get("CATALOG_BANNER_FILE_ID") or "").strip(),
+            admin_in_private_only=_env_bool(env, "ADMIN_IN_PRIVATE_ONLY", True),
+            seed_demo=_env_bool(env, "SEED_DEMO", True),
+            expiry_check_seconds=max(5, _env_int(env, "EXPIRY_CHECK_SECONDS", 30)),
+        )
+        settings.delivery_prices = {
+            "cdek": settings.delivery_cdek_kopecks,
+            "post": settings.delivery_post_kopecks,
+            "courier": settings.delivery_courier_kopecks,
+        }
+        return settings
+
+    def require_runtime(self) -> None:
+        if not self.bot_token:
+            raise RuntimeError("BOT_TOKEN is empty. Fill .env before starting the bot.")
+        if not self.owner_id:
+            raise RuntimeError("OWNER_ID is empty. Fill .env before starting the bot.")
+        if ":" not in self.bot_token:
+            raise RuntimeError("BOT_TOKEN does not look like a Telegram bot token.")
+
+    def owner_contact_url(self) -> str:
+        if self.owner_username:
+            return f"https://t.me/{self.owner_username}"
+        if self.support_url:
+            return self.support_url
+        if self.owner_id:
+            return f"tg://user?id={self.owner_id}"
+        return ""
+
+    def owner_contact_url_for_user(self, user_id: int, username: str | None) -> str:
+        """Link the seller can use to message the buyer."""
+        nick = (username or "").lstrip("@").strip()
+        if nick:
+            return f"https://t.me/{nick}"
+        if user_id:
+            return f"tg://user?id={user_id}"
+        return ""
+
+    def bot_link(self, payload: str = "continue") -> str:
+        if not self.bot_username:
+            return ""
+        return f"https://t.me/{self.bot_username}?start={payload}"
+
+    def payment_configured(self) -> bool:
+        return bool(self.payment_recipient and (self.payment_card or self.payment_phone))

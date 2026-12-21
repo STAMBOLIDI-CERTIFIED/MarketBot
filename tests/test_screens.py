@@ -1,0 +1,321 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+
+from aiogram.types import (
+    BufferedInputFile,
+    InputRichBlockButtons,
+    InputRichBlockPhoto,
+)
+from PIL import Image
+
+from shopbot import cards, ui
+from shopbot.models import Customer, OrderStatus
+
+
+def test_all_screens_serialize(shop, make_order):
+    repo, service, settings, _db = shop
+    categories = repo.buyer_categories()
+    category = categories[0]
+    products = repo.products(category.id, active_only=True)
+    product = products[0]
+    customer = Customer.from_dict(
+        {
+            "name": "Иван Петров",
+            "phone": "+79123456789",
+            "city": "Москва",
+            "address": "ул. Ленина, д. 1",
+            "delivery": "cdek",
+            "comment": "",
+        }
+    )
+    order, _ordered_product, _ = make_order()
+
+    repo.add_to_cart(2, product.id, 2)
+    cart = service.get_cart(2)
+    summary = service.summary(2, "cdek")
+    items = repo.get_order_items(order.id)
+
+    screens = {
+        "menu": ui.menu_screen(
+            settings,
+            cart.count,
+        ),
+        "catalog": ui.catalog_screen(settings, products, 1, 1, cart.count),
+        "product": ui.product_screen(product, 2, cart.count, "catalog:1"),
+        "cart": ui.cart_screen(cart, cart.count, note="Товар добавлен."),
+        "cart_error": ui.cart_screen(cart, cart.count, error="Проверьте остатки."),
+        "consent": ui.consent_screen(settings),
+        "checkout_name": ui.checkout_prompt("name", customer, cart.count),
+        "checkout_phone": ui.checkout_prompt(
+            "phone", customer, cart.count, error="Неверный номер"
+        ),
+        "delivery": ui.delivery_screen(settings, customer, cart.goods_total),
+        "edit_menu": ui.edit_menu_screen(customer),
+        "summary": ui.summary_screen(settings, summary, customer),
+        "payment": ui.payment_screen(settings, order),
+        "pending": ui.pending_screen(order),
+        "receipt": ui.receipt_prompt(order),
+        "orders": ui.orders_screen([order], 1, 1, settings),
+        "order": ui.order_detail_screen(settings, order, items),
+        "status": ui.status_notification_screen(settings, order, items),
+        "help": ui.help_screen(settings),
+        "owner": ui.owner_order_screen(settings, order, items),
+        "admin_menu": ui.admin_menu_screen(
+            {OrderStatus.AWAITING_PAYMENT.value: 1}, 3
+        ),
+        "admin_products": ui.admin_products_screen(
+            products, 1, 1, len(products), category_id=category.id
+        ),
+        "admin_product": ui.admin_product_screen(product),
+        "admin_add_category": ui.admin_add_screen("category", {}, categories),
+        "admin_add_title": ui.admin_add_screen(
+            "title",
+            {"title": "Новый товар", "price_kopecks": 10_000},
+            categories,
+        ),
+        "admin_edit": ui.admin_edit_prompt("title", product),
+        "admin_edit_category": ui.admin_edit_category_screen(product, categories),
+        "admin_orders": ui.admin_orders_screen(
+            [order],
+            "all",
+            1,
+            1,
+            {OrderStatus.AWAITING_PAYMENT.value: 1},
+            settings,
+        ),
+        "admin_track": ui.admin_track_screen(order),
+        "admin_cancel": ui.admin_cancel_screen(order),
+        "admin_categories": ui.admin_categories_screen(categories),
+        "admin_category_add": ui.admin_category_add_screen(),
+        "admin_category": ui.admin_category_screen(category),
+        "clear_cart": ui.clear_cart_screen(cart.count),
+        "error": ui.error_screen("Ошибка"),
+    }
+
+    for name, screen in screens.items():
+        dumped = screen.rich_message().model_dump()
+        assert dumped["blocks"], name
+        assert screen.plain_text(), name
+        markup = screen.reply_markup()
+        if markup is not None:
+            for row in markup.inline_keyboard:
+                for button in row:
+                    data = button.callback_data
+                    assert data is None or len(data.encode("utf-8")) <= 64, (name, data)
+
+
+def test_catalog_products_use_two_column_cards(shop):
+    repo, _service, settings, _db = shop
+    products = repo.products(active_only=True)
+    screen = ui.catalog_screen(settings, products, 1, 1, 0)
+    blocks = screen.rich_message().blocks
+    cards = [block for block in blocks if isinstance(block, InputRichBlockPhoto)]
+    assert len(cards) == (len(products) + 1) // 2
+    assert all(isinstance(block.photo.media, BufferedInputFile) for block in cards)
+    assert all(block.photo.media.data.startswith(b"\x89PNG\r\n\x1a\n") for block in cards)
+
+    card_buttons = [block for block in blocks if isinstance(block, InputRichBlockButtons)]
+    assert len(card_buttons) == (len(products) + 1) // 2
+    assert all(1 <= len(block.buttons) <= 2 for block in card_buttons)
+    callbacks = [button.callback_data for block in card_buttons for button in block.buttons]
+    assert len(callbacks) == len(products)
+    assert all(callback and callback.startswith("prod:") for callback in callbacks)
+
+    fallback = screen.plain_text()
+    assert all(product.title in fallback for product in products)
+    assert "Техника" in fallback
+
+    fallback_markup = screen.fallback_markup()
+    assert fallback_markup is not None
+    fallback_callbacks = [
+        button.callback_data
+        for row in fallback_markup.inline_keyboard
+        for button in row
+    ]
+    assert sum(callback and callback.startswith("prod:") for callback in fallback_callbacks) == len(products)
+    assert not any(callback and callback.startswith("cat:") for callback in fallback_callbacks)
+
+
+def _solid_photo(path, color):
+    Image.new("RGB", (300, 200), color).save(path, format="PNG")
+    return path
+
+
+def test_catalog_uses_bundled_dejavu_fonts():
+    assert Path(cards._font_path(False)).is_file()
+    assert Path(cards._font_path(True)).is_file()
+    assert Path(cards._font_path(False)).parent == cards.BUNDLED_FONTS_DIR
+    assert Path(cards._font_path(True)).parent == cards.BUNDLED_FONTS_DIR
+
+
+def test_catalog_card_border_wraps_photo_and_text(shop, tmp_path):
+    repo, _service, _settings, _db = shop
+    first, second, *_ = repo.products(active_only=True)
+    red = _solid_photo(tmp_path / "red.png", (220, 20, 30))
+    blue = _solid_photo(tmp_path / "blue.png", (20, 60, 220))
+
+    data = cards.render_pair_cards(
+        [first, second],
+        photo_paths={first.id: red, second.id: blue},
+    )
+    image = Image.open(BytesIO(data)).convert("RGB")
+    assert image.size == (
+        cards.MARGIN * 2 + 2 * cards.CARD_W + cards.GAP,
+        cards.CARD_H + cards.MARGIN * 2,
+    )
+
+    for index, expected_photo in enumerate(((220, 20, 30), (20, 60, 220))):
+        x = cards.MARGIN + index * (cards.CARD_W + cards.GAP)
+        top_border = image.getpixel((x + cards.CARD_W // 2, cards.MARGIN + 2))
+        photo_pixel = image.getpixel(
+            (x + cards.CARD_W // 2, cards.MARGIN + cards.BORDER + cards.PHOTO_H // 2)
+        )
+        bottom_border = image.getpixel(
+            (x + cards.CARD_W // 2, cards.MARGIN + cards.CARD_H - 3)
+        )
+        assert top_border == cards.CARD_BORDER[:3]
+        assert photo_pixel == expected_photo
+        assert bottom_border == cards.CARD_BORDER[:3]
+
+
+def test_catalog_passes_photo_paths_into_card_image(shop, tmp_path):
+    repo, _service, settings, _db = shop
+    first, second, *_ = repo.products(active_only=True)
+    first = replace(first, photo_file_id="photo-first")
+    second = replace(second, photo_file_id="photo-second")
+    green = _solid_photo(tmp_path / "green.png", (20, 200, 40))
+
+    screen = ui.catalog_screen(
+        settings,
+        [first, second],
+        1,
+        1,
+        0,
+        photo_paths={first.id: green},
+    )
+    photos = [
+        block
+        for block in screen.rich_message().blocks
+        if isinstance(block, InputRichBlockPhoto)
+    ]
+    assert len(photos) == 1
+    media = photos[0].photo.media
+    assert isinstance(media, BufferedInputFile)
+    image = Image.open(BytesIO(media.data)).convert("RGB")
+    assert image.getpixel(
+        (cards.MARGIN + cards.CARD_W // 2, cards.MARGIN + cards.BORDER + cards.PHOTO_H // 2)
+    ) == (20, 200, 40)
+
+
+def test_catalog_single_product_uses_single_card_width(shop):
+    repo, _service, settings, _db = shop
+    product = repo.products(active_only=True)[0]
+    screen = ui.catalog_screen(settings, [product], 1, 1, 0)
+    photos = [
+        block
+        for block in screen.rich_message().blocks
+        if isinstance(block, InputRichBlockPhoto)
+    ]
+    assert len(photos) == 1
+    media = photos[0].photo.media
+    assert isinstance(media, BufferedInputFile)
+    image = Image.open(BytesIO(media.data))
+    assert image.size == (cards.MARGIN * 2 + cards.CARD_W, cards.CARD_H + cards.MARGIN * 2)
+
+    buttons = [
+        block
+        for block in screen.rich_message().blocks
+        if isinstance(block, InputRichBlockButtons)
+    ]
+    assert len(buttons) == 1
+    assert len(buttons[0].buttons) == 1
+
+
+def test_admin_edit_photo_prompt(shop):
+    repo, _service, settings, _db = shop
+    product = replace(repo.products(active_only=True)[0], photo_file_id=None)
+
+    screen = ui.admin_edit_prompt("photo", product)
+    text = screen.plain_text()
+    assert "Изменить фото" in text
+    assert "Сейчас: нет" in text
+    assert "/skip" in text
+    assert screen.rich_message().model_dump()["blocks"]
+
+
+def test_catalog_banner_is_first_block_when_configured(shop):
+    repo, _service, settings, _db = shop
+    products = repo.products(active_only=True)
+    screen = ui.catalog_screen(
+        settings, products, 1, 1, 0, banner_file_id="test-banner"
+    )
+    dumped = screen.rich_message().model_dump()
+    assert dumped["blocks"][0]["type"] == "photo"
+    assert "Техника" in screen.rich_message().blocks[1].text
+
+
+def test_menu_banner_is_first_block_when_configured(shop):
+    _repo, service, settings, _db = shop
+    menu = ui.menu_screen(settings, service.get_cart(2).count, banner_file_id="menu-banner")
+    dumped = menu.rich_message().model_dump()
+    assert dumped["blocks"][0]["type"] == "photo"
+
+
+def test_catalog_pagination_controls(shop):
+    repo, service, settings, _db = shop
+    products = repo.products(active_only=True)
+    cart_count = service.get_cart(2).count
+
+    first = ui.catalog_screen(settings, products, 1, 2, cart_count, total_products=12)
+    callbacks = [b.callback_data for row in first.buttons for b in row]
+    assert "catalog:2" in callbacks
+    assert "catalog:0" not in callbacks
+    assert "1 / 2" in [b.text for row in first.buttons for b in row]
+    assert "Меню → Техника → Страница 1 из 2" in first.plain_text()
+
+    second = ui.catalog_screen(settings, products, 2, 2, cart_count, total_products=12)
+    callbacks = [b.callback_data for row in second.buttons for b in row]
+    assert "catalog:1" in callbacks
+    assert "catalog:3" not in callbacks
+
+
+def test_main_menu_opens_tekhnika_instead_of_categories(shop):
+    repo, service, settings, _db = shop
+    cart = service.get_cart(2)
+
+    menu = ui.menu_screen(settings, cart.count)
+    menu_buttons = [b for row in menu.buttons for b in row]
+    assert any(b.text == "📱 Техника" and b.callback_data == "catalog" for b in menu_buttons)
+    assert not any(b.callback_data and b.callback_data.startswith("cat:") for b in menu_buttons)
+
+    catalog = ui.catalog_screen(settings, repo.products(active_only=True), 1, 1, cart.count)
+    callbacks = [
+        button.callback_data
+        for block in catalog.rich_message().blocks
+        if isinstance(block, InputRichBlockButtons)
+        for button in block.buttons
+    ]
+    assert any(c and c.startswith("prod:") for c in callbacks)
+    assert not any(c and c.startswith("cat:") for c in callbacks)
+
+
+def test_price_on_request_products_are_not_added_to_cart(shop):
+    repo, _service, settings, _db = shop
+    product = repo.products(active_only=True)[0]
+    product = replace(product, price_kopecks=0, discount_percent=0)
+
+    catalog = ui.catalog_screen(settings, [product], 1, 1, 0)
+    assert "Цена по запросу" in catalog.plain_text()
+
+    screen = ui.product_screen(product, 1, 0, "catalog:1")
+    callbacks = [button.callback_data for row in screen.buttons for button in row]
+    assert not any(callback and callback.startswith("add:") for callback in callbacks)
+    assert "Цена по запросу" in screen.plain_text()
+
+
+def test_reply_markup_is_none_without_buttons():
+    screen = ui.Screen(blocks=[ui.paragraph("test")])
+    assert screen.reply_markup() is None
