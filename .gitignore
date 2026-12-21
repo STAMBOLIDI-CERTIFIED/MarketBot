@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .env
 data/
+# Local PostgreSQL data dump contains personal customer data.
+shopbot/data_postgres.sql
 *.db
 *.db-wal
 *.db-shm

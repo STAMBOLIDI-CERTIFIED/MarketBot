@@ -1,12 +1,14 @@
-# Деплой MarketBot на Bothost
+# Деплой MarketBot на Bothost с PostgreSQL
 
 Инструкция для репозитория <https://github.com/STAMBOLIDI-CERTIFIED/MarketBot.git>.
 Рабочий бот: **@zahodka_market_bot** (ID `9126977782`); тестовый `@testBotMarket777bot` больше не используется.
 Бот работает через **long polling**: домен, webhook и веб-интерфейс не нужны.
 
+База данных — удалённая **PostgreSQL** (подключение через `DATABASE_URL`). Bothost запускает только контейнер бота; PostgreSQL обслуживается отдельно. Без `DATABASE_URL` бот продолжает работать на локальной SQLite (`DB_PATH`/`DATA_DIR`).
+
 ## 1. Тариф и что выбрать в форме создания
 
-По [FAQ Bothost](https://bothost.ru/docs/faq) переменные окружения доступны на платных тарифах, а бесплатный тариф включает только long polling и одного бота. Для этого бота нужны `OWNER_ID`, `CHANNEL_ID`, реквизиты и баннеры, поэтому нужен минимум тариф **«Базовый»**.
+По [FAQ Bothost](https://bothost.ru/docs/faq) переменные окружения доступны на платных тарифах, а бесплатный тариф включает только long polling и одного бота. Для этого бота нужны `OWNER_ID`, `CHANNEL_ID`, `DATABASE_URL`, реквизиты и баннеры, поэтому нужен минимум тариф **«Базовый»**.
 
 Откройте <https://bothost.ru/create-bot.php> и заполните форму:
 
@@ -28,7 +30,35 @@
 
 Bothost сам определит Python по `requirements.txt`, установит зависимости, соберёт образ и запустит `run.py`. Шрифты DejaVu для карточек уже лежат в `assets/fonts/`, поэтому системные шрифты в контейнере не требуются.
 
-## 2. Переменные окружения
+## 2. PostgreSQL: схема и данные
+
+Для переноса используются два SQL-файла:
+
+- `shopbot/schema_postgres.sql` — лежит в репозитории, создаёт все таблицы, колонки, первичные и внешние ключи, `UNIQUE`/`CHECK`-ограничения, индексы и identity-последовательности;
+- `shopbot/data_postgres.sql` — локальный дамп текущих данных из SQLite; переносит данные и выставляет последовательности ID после импорта. В Git не коммитится и добавлен в `.gitignore`, потому что содержит персональные данные покупателей.
+
+Таблицы: `categories`, `products`, `cart_items`, `sessions`, `orders`, `order_items`, `order_events`, `consents`, `processed_updates`.
+
+Связи:
+
+- `products.category_id → categories.id`;
+- `cart_items.product_id → products.id ON DELETE CASCADE`;
+- `order_items.order_id → orders.id ON DELETE CASCADE`;
+- `order_events.order_id → orders.id ON DELETE CASCADE`;
+- `order_items.product_id` намеренно хранится без внешнего ключа: это исторический снимок товара, и в старой базе есть строка заказа, ссылающаяся на уже удалённый товар.
+
+Применить схему и данные можно к **пустой** базе PostgreSQL:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f shopbot/schema_postgres.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f shopbot/data_postgres.sql
+```
+
+`data_postgres.sql` содержит `BEGIN/COMMIT` и рассчитан на одноразовый импорт в пустую базу. Не запускайте его повторно на уже заполненной базе. После импорта последовательности выставлены по `MAX(id)`: следующие ID — категории 14, товары 36, заказы и позиции 2, события 5.
+
+Текущая удалённая база уже инициализирована и заполнена этими данными. Схема из репозитория нужна для восстановления или переноса на новый сервер; локальный дамп следует хранить вне Git и использовать только для разового импорта.
+
+## 3. Переменные окружения
 
 В панели бота откройте **«Переменные окружения»** и перенесите значения из локального `.env`. В Git и в переписку с репозиторием токены и реквизиты не попадают.
 
@@ -37,11 +67,14 @@ Bothost сам определит Python по `requirements.txt`, установ
 ```dotenv
 OWNER_ID=...                       # Telegram ID продавца из .env
 CHANNEL_ID=...                     # канал из .env (для проверки прав)
-DB_PATH=/app/data/shop.db          # постоянная папка Bothost
+DATABASE_URL=postgresql://...      # строка подключения PostgreSQL (секрет)
+DATA_DIR=/app/data                 # постоянная папка Bothost для photo_cache
 SEED_DEMO=false                    # используем перенесённую БД, демо не нужны
 ```
 
 `BOT_TOKEN` Bothost передаёт автоматически из поля «Bot Token»; отдельно добавлять его не нужно, если он уже есть в списке переменных. Если переменной нет — добавьте текущий токен вручную.
+
+Если провайдер PostgreSQL требует SSL, добавьте параметр из его строки подключения (например, `?sslmode=require`). Пароль со спецсимволами должен быть URL-кодирован.
 
 Также перенесите остальные параметры из `.env`, если они у вас заполнены:
 
@@ -71,45 +104,13 @@ ADMIN_IN_PRIVATE_ONLY=
 EXPIRY_CHECK_SECONDS=
 ```
 
-Не переносите `DB_PATH=data/shop.db` из локального `.env`: на Bothost путь должен быть `/app/data/shop.db`. Альтернатива — убрать `DB_PATH` и задать `DATA_DIR=/app/data` (тогда код сам возьмёт `/app/data/shop.db`). Переменные `MENU_BANNER_FILE_ID` и `CATALOG_BANNER_FILE_ID` оставьте пустыми: старые значения принадлежали тестовому боту; баннеры будут браться из `MENU_BANNER_PATH` и `CATALOG_BANNER_PATH`.
+Не задавайте на Bothost `DB_PATH=data/shop.db`: при наличии `DATABASE_URL` SQLite не используется, а `DATA_DIR=/app/data` уже задаёт постоянную папку для кэша фото. Переменные `MENU_BANNER_FILE_ID` и `CATALOG_BANNER_FILE_ID` оставьте пустыми: старые значения принадлежали тестовому боту; баннеры будут браться из `MENU_BANNER_PATH` и `CATALOG_BANNER_PATH`.
 
-## 3. Перенос существующей базы
-
-В локальной БД уже есть товары, заказы и сессии. Она не хранится в Git (`data/` в `.gitignore`) — её нужно загрузить через файловый менеджер Bothost.
-
-Перед финальным переносом остановите локального бота, чтобы он не принял новые заказы после снятия копии и не конфликтовал с Bothost за Telegram long polling. Затем в папке проекта выполните:
-
-```bash
-.venv/bin/python - <<'PY'
-import sqlite3
-from pathlib import Path
-
-snapshot = Path("data/shop.db.bothost")
-snapshot.unlink(missing_ok=True)
-src = sqlite3.connect("data/shop.db")
-dst = sqlite3.connect(snapshot)
-try:
-    src.backup(dst)
-finally:
-    dst.close()
-    src.close()
-print(snapshot)
-PY
-```
-
-Почему так: рабочий `data/shop.db` использует WAL, и простое копирование одного файла может потерять последние заказы. `sqlite3.backup()` делает целостный одиночный снимок.
-
-Затем:
+## 4. Запуск и проверка
 
 1. Создайте бота в Bothost и сразу нажмите **«Остановить»**.
-2. Откройте файловый менеджер Bothost и загрузите `data/shop.db.bothost` в `/app/data/shop.db`.
-3. Если в `/app/data` уже появились `shop.db-wal` или `shop.db-shm` от первого запуска — удалите их.
-4. Убедитесь, что `DB_PATH=/app/data/shop.db` и `SEED_DEMO=false`.
-5. Нажмите **«Запустить»**.
-
-`data/photo_cache` загружать не нужно: фотографии товаров с актуальными `photo_file_id` перекачаются из Telegram в `/app/data/photo_cache`. Старое фото товара «Очки с камерой» было привязано к тестовому боту и очищено — загрузите новое через `/admin`. Баннеры меню и каталога берутся из локальных файлов `assets/menu_banner.png` и `assets/catalog_banner.png` (переменные `MENU_BANNER_PATH` и `CATALOG_BANNER_PATH`), поэтому старые `FILE_ID` можно не задавать.
-
-## 4. Проверка после запуска
+2. Заполните переменные окружения из раздела 3; убедитесь, что `DATABASE_URL` и `OWNER_ID` заданы.
+3. Нажмите **«Запустить»**.
 
 В логах Bothost должно быть сообщение вида:
 
@@ -121,15 +122,21 @@ bot @zahodka_market_bot is starting
 
 - в логах нет `Conflict: terminated by other getUpdates request` — значит, локальный бот остановлен и работает только один экземпляр;
 - в логах нет `Ошибка запуска: BOT_TOKEN is empty` / `OWNER_ID is empty`;
+- в логах нет ошибок подключения PostgreSQL (`connection failed`, `password authentication failed`, `DATABASE_URL задан, но psycopg не установлен`);
 - Direct Messages канала отвечают на `/start`, каталог открывается с карточками и фото;
 - меню и каталог показывают локальные баннеры;
 - у бота нет предупреждения «cannot read channel» или «bot lacks the 'Manage Direct Messages' admin right»;
-- товары и заказы видны в админке (`/admin`) — значит, база загрузилась.
+- товары и заказы видны в админке (`/admin`) — значит, бот подключился к PostgreSQL с перенесёнными данными.
 
-Если каталог открывается без фото, проверьте `DB_PATH` и загрузку `shop.db` в `/app/data/`, затем повторите запуск.
+Если каталог пуст, проверьте, что задан именно `DATABASE_URL` и что импорт выполнялся в ту же базу. Если фото не сохраняются между перезапусками, проверьте `DATA_DIR=/app/data`.
 
 ## 5. Обновления и резервные копии
 
 - Обновление кода: `git push` в `main`, затем в Bothost нажмите **«Обновить из Git»**. На платных тарифах можно включить автоматическое обновление через GitHub webhook. `/app/data` при обновлении сохраняется.
-- Резервная копия: остановите бота, скачайте `/app/data/shop.db` через файловый менеджер (или используйте `sqlite3 .backup` внутри контейнера). Не копируйте БД в Git.
-- `data/`, `.env`, `bot.log`, `.venv`, `.omo` добавлены в `.gitignore`; `.env` с токеном и реквизитами в репозиторий не коммитится.
+- Резервная копия PostgreSQL:
+  ```bash
+  pg_dump "$DATABASE_URL" -Fc -f marketbot-$(date +%F).dump
+  ```
+  Восстановление: `pg_restore --clean --if-exists -d "$DATABASE_URL" marketbot-YYYY-MM-DD.dump`.
+- `data/`, `.env`, `bot.log`, `.venv`, `.omo` добавлены в `.gitignore`; строка подключения к БД, токен и реквизиты в репозиторий не коммитятся.
+- SQLite-режим остаётся резервным для локальной разработки: без `DATABASE_URL` бот использует `DB_PATH` или `DATA_DIR/shop.db`.
