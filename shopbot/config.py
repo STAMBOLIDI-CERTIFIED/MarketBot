@@ -25,6 +25,11 @@ def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def _env_path(env: Mapping[str, str], key: str) -> Path | None:
+    raw = (env.get(key) or "").strip()
+    return Path(raw) if raw else None
+
+
 @dataclass(slots=True)
 class Settings:
     bot_token: str = ""
@@ -50,6 +55,8 @@ class Settings:
     support_url: str = ""
     menu_banner_file_id: str = ""
     catalog_banner_file_id: str = ""
+    menu_banner_path: Path | None = None
+    catalog_banner_path: Path | None = None
     admin_in_private_only: bool = True
     seed_demo: bool = True
     expiry_check_seconds: int = 30
@@ -87,6 +94,8 @@ class Settings:
             support_url=(env.get("SUPPORT_URL") or "").strip(),
             menu_banner_file_id=(env.get("MENU_BANNER_FILE_ID") or "").strip(),
             catalog_banner_file_id=(env.get("CATALOG_BANNER_FILE_ID") or "").strip(),
+            menu_banner_path=_env_path(env, "MENU_BANNER_PATH"),
+            catalog_banner_path=_env_path(env, "CATALOG_BANNER_PATH"),
             admin_in_private_only=_env_bool(env, "ADMIN_IN_PRIVATE_ONLY", True),
             seed_demo=_env_bool(env, "SEED_DEMO", True),
             expiry_check_seconds=max(5, _env_int(env, "EXPIRY_CHECK_SECONDS", 30)),

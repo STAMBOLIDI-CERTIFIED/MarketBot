@@ -240,6 +240,7 @@ class BotHandlers:
             cart.count,
             title=note or "Здравствуйте!",
             banner_file_id=self.settings.menu_banner_file_id,
+            banner_path=self.settings.menu_banner_path,
         )
 
     def _cart_count(self, ctx: Ctx) -> int:
@@ -484,6 +485,7 @@ class BotHandlers:
             pages,
             self._cart_count(ctx),
             banner_file_id=self.settings.catalog_banner_file_id,
+            banner_path=self.settings.catalog_banner_path,
             total_products=total,
             photo_paths=photo_paths,
         )

@@ -176,9 +176,25 @@ def mono(text: str, language: str | None = None) -> InputRichBlockPreformatted:
     return InputRichBlockPreformatted(text=text, language=language)
 
 
-def photo(file_id: str, caption: str | None = None) -> InputRichBlockPhoto:
+def photo(media: str | BufferedInputFile, caption: str | None = None) -> InputRichBlockPhoto:
     cap = RichBlockCaption(text=caption) if caption else None
-    return InputRichBlockPhoto(photo=InputMediaPhoto(media=file_id), caption=cap)
+    return InputRichBlockPhoto(photo=InputMediaPhoto(media=media), caption=cap)
+
+
+def _banner_photo(
+    file_id: str,
+    path: Path | None,
+) -> InputRichBlockPhoto | None:
+    if file_id:
+        return photo(file_id)
+    if path is not None:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        if data:
+            return photo(BufferedInputFile(data, filename=path.name))
+    return None
 
 
 def collage(photos: list[str]) -> InputRichBlockCollage:
@@ -312,6 +328,7 @@ def menu_screen(
     *,
     title: str = "Здравствуйте!",
     banner_file_id: str = "",
+    banner_path: Path | None = None,
 ) -> Screen:
     brand = f"🔥 {settings.shop_name} — электроника и аксессуары"
     address = "📍 ТК «Садовод», КА 2В 02/1"
@@ -328,8 +345,9 @@ def menu_screen(
 
     blocks: list[Any] = []
     fallback_lines: list[str] = []
-    if banner_file_id:
-        blocks.append(photo(banner_file_id))
+    banner = _banner_photo(banner_file_id, banner_path)
+    if banner is not None:
+        blocks.append(banner)
     if title != "Здравствуйте!":
         blocks.append(heading(title, 2))
         fallback_lines.extend([f"<b>{esc(title)}</b>", ""])
@@ -383,6 +401,7 @@ def catalog_screen(
     cart_count: int,
     *,
     banner_file_id: str = "",
+    banner_path: Path | None = None,
     total_products: int = 0,
     photo_paths: Mapping[int, Path] | None = None,
     placeholder_path: Path | None = None,
@@ -390,8 +409,9 @@ def catalog_screen(
     total = total_products or len(products)
     blocks: list[Any] = []
     fallback_lines: list[str] = []
-    if banner_file_id:
-        blocks.append(photo(banner_file_id))
+    banner = _banner_photo(banner_file_id, banner_path)
+    if banner is not None:
+        blocks.append(banner)
     blocks.append(heading("📱 Техника", 1))
     fallback_lines.append("<b>📱 Техника</b>")
 

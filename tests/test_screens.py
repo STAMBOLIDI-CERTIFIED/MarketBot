@@ -264,6 +264,27 @@ def test_menu_banner_is_first_block_when_configured(shop):
     assert dumped["blocks"][0]["type"] == "photo"
 
 
+def test_menu_banner_from_local_file(shop, tmp_path):
+    _repo, service, settings, _db = shop
+    banner = _solid_photo(tmp_path / "menu.png", (10, 20, 30))
+    menu = ui.menu_screen(settings, service.get_cart(2).count, banner_path=banner)
+    first = menu.rich_message().blocks[0]
+    assert isinstance(first, InputRichBlockPhoto)
+    assert isinstance(first.photo.media, BufferedInputFile)
+    assert first.photo.media.filename == "menu.png"
+
+
+def test_catalog_banner_from_local_file(shop, tmp_path):
+    repo, _service, settings, _db = shop
+    products = repo.products(active_only=True)
+    banner = _solid_photo(tmp_path / "catalog.png", (40, 50, 60))
+    screen = ui.catalog_screen(settings, products, 1, 1, 0, banner_path=banner)
+    first = screen.rich_message().blocks[0]
+    assert isinstance(first, InputRichBlockPhoto)
+    assert isinstance(first.photo.media, BufferedInputFile)
+    assert first.photo.media.filename == "catalog.png"
+
+
 def test_catalog_pagination_controls(shop):
     repo, service, settings, _db = shop
     products = repo.products(active_only=True)

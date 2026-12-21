@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from shopbot.config import Settings
 
 
@@ -31,3 +33,11 @@ def test_db_path_overrides_data_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "custom.db"))
     settings = Settings.load(env_file=tmp_path / "missing.env")
     assert settings.db_path == tmp_path / "custom.db"
+
+
+def test_banner_paths_load_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("MENU_BANNER_PATH", "assets/menu_banner.png")
+    monkeypatch.setenv("CATALOG_BANNER_PATH", "assets/catalog_banner.png")
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.menu_banner_path == Path("assets/menu_banner.png")
+    assert settings.catalog_banner_path == Path("assets/catalog_banner.png")
