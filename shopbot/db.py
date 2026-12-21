@@ -7,19 +7,80 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Iterator
 
+try:
+    import psycopg as _psycopg
+    from psycopg.rows import dict_row as _dict_row
+except ImportError:  # SQLite-режим может работать и без установленного psycopg
+    _psycopg = None  # type: ignore[assignment]
+    _dict_row = None  # type: ignore[assignment]
+
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+POSTGRES_SCHEMA_PATH = Path(__file__).with_name("schema_postgres.sql")
+
+if _psycopg is not None:
+    DATABASE_ERRORS: tuple[type[BaseException], ...] = (sqlite3.Error, _psycopg.Error)
+    INTEGRITY_ERRORS: tuple[type[BaseException], ...] = (
+        sqlite3.IntegrityError,
+        _psycopg.IntegrityError,
+    )
+else:
+    DATABASE_ERRORS = (sqlite3.Error,)
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
+
+def _postgres_sql(sql: str) -> str:
+    """Replace positional `?` placeholders outside SQL string literals with `%s`."""
+    if "?" not in sql:
+        return sql
+    out: list[str] = []
+    in_quote = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if in_quote:
+            out.append(ch)
+            if ch == "'":
+                if i + 1 < len(sql) and sql[i + 1] == "'":
+                    out.append("'")
+                    i += 1
+                else:
+                    in_quote = False
+        elif ch == "'":
+            in_quote = True
+            out.append(ch)
+        elif ch == "?":
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 class Database:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, database_url: str | None = None) -> None:
         self.path = Path(path)
+        self._lock = RLock()
+        self.is_postgres = bool((database_url or "").strip())
+        if self.is_postgres:
+            if _psycopg is None:
+                raise RuntimeError(
+                    "DATABASE_URL задан, но psycopg не установлен. "
+                    "Установите зависимости: pip install -r requirements.txt"
+                )
+            self.conn: Any = _psycopg.connect(
+                database_url,
+                autocommit=True,
+                row_factory=_dict_row,
+                connect_timeout=10,
+            )
+            return
+
         if str(self.path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.chmod(self.path.parent, 0o700)
             except OSError:
                 pass
-        self._lock = RLock()
         self.conn = sqlite3.connect(
             str(self.path),
             timeout=10,
@@ -37,13 +98,29 @@ class Database:
                 pass
 
     def initialize(self) -> None:
-        schema = SCHEMA_PATH.read_text(encoding="utf-8")
+        schema_path = POSTGRES_SCHEMA_PATH if self.is_postgres else SCHEMA_PATH
+        schema = schema_path.read_text(encoding="utf-8")
         with self._lock:
-            self.conn.executescript(schema)
+            if self.is_postgres:
+                with self.transaction():
+                    self.conn.execute(schema)
+            else:
+                self.conn.executescript(schema)
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Iterator[Any]:
         with self._lock:
+            if self.is_postgres:
+                self.conn.execute("BEGIN")
+                try:
+                    yield self.conn
+                except BaseException:
+                    self.conn.execute("ROLLBACK")
+                    raise
+                else:
+                    self.conn.execute("COMMIT")
+                return
+
             self.conn.execute("BEGIN IMMEDIATE")
             try:
                 yield self.conn
@@ -53,25 +130,44 @@ class Database:
             else:
                 self.conn.commit()
 
-    def execute(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> sqlite3.Cursor:
-        with self._lock:
-            return self.conn.execute(sql, params)
+    def _execute(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> Any:
+        if self.is_postgres:
+            return self.conn.execute(_postgres_sql(sql), params)
+        return self.conn.execute(sql, params)
 
-    def executemany(self, sql: str, params: list[tuple[Any, ...]]) -> sqlite3.Cursor:
+    def execute(
+        self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()
+    ) -> Any:
         with self._lock:
+            return self._execute(sql, params)
+
+    def executemany(self, sql: str, params: list[tuple[Any, ...]]) -> Any:
+        with self._lock:
+            if self.is_postgres:
+                cur = self.conn.cursor()
+                cur.executemany(_postgres_sql(sql), params)
+                return cur
             return self.conn.executemany(sql, params)
 
-    def fetchone(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> sqlite3.Row | None:
+    def fetchone(
+        self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()
+    ) -> Any | None:
         with self._lock:
-            return self.conn.execute(sql, params).fetchone()
+            return self._execute(sql, params).fetchone()
 
-    def fetchall(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> list[sqlite3.Row]:
+    def fetchall(
+        self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()
+    ) -> list[Any]:
         with self._lock:
-            return list(self.conn.execute(sql, params).fetchall())
+            return list(self._execute(sql, params).fetchall())
 
     def scalar(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> Any:
         row = self.fetchone(sql, params)
-        return row[0] if row is not None else None
+        if row is None:
+            return None
+        if isinstance(row, dict):
+            return next(iter(row.values()))
+        return row[0]
 
     def close(self) -> None:
         with self._lock:
