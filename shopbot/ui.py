@@ -368,12 +368,14 @@ def order_greeting(order: Order, settings: Settings) -> str:
     if moment.month == 12:
         parts.append(
             "✨ С наступающим Новым годом! "
-            "Пусть он будет добрым, щедрым на хорошие события и новые впечатления."
+            "Пусть он будет добрым, щедрым на хорошие события и новые впечатления. "
+            "Спасибо за заказ!"
         )
     elif moment.month == 1 and moment.day <= 7:
         parts.append(
             "✨ С Новым годом! "
-            "Пусть он принесёт много радости, удачи и приятных покупок."
+            "Пусть он принесёт много радости, удачи и приятных покупок. "
+            "Спасибо за заказ!"
         )
     return "\n\n".join(parts)
 
@@ -899,11 +901,6 @@ _CHECKOUT_PROMPTS = {
         "Комментарий",
         "Добавьте пожелания к заказу или нажмите «Пропустить».",
     ),
-    "birthday": (
-        "День рождения",
-        "Используем дату, чтобы поздравить вас с днём рождения. "
-        "Напишите в формате ДД.ММ, например 31.12, или нажмите «Пропустить».",
-    ),
 }
 
 _CHECKOUT_STEPS = {
@@ -913,7 +910,6 @@ _CHECKOUT_STEPS = {
     "address": 4,
     "delivery": 5,
     "comment": 6,
-    "birthday": 7,
 }
 
 
@@ -932,7 +928,7 @@ def checkout_prompt(
         current = format_phone(current)
     blocks: list[Any] = [
         heading("Оформление заказа"),
-        paragraph(f"Шаг {step} из 7"),
+        paragraph(f"Шаг {step} из {len(_CHECKOUT_STEPS)}"),
         paragraph(bold(title)),
         paragraph(prompt),
     ]
@@ -943,11 +939,9 @@ def checkout_prompt(
     buttons = [[cb("Назад", "co:back"), cb("Отмена", "menu")]]
     if field == "comment":
         buttons.insert(0, [cb("Пропустить", "co:comment_skip")])
-    if field == "birthday":
-        buttons.insert(0, [cb("Пропустить", "co:birthday_skip")])
     fallback = [
         "<b>Оформление заказа</b>",
-        f"Шаг {step} из 7. {esc(title)}",
+        f"Шаг {step} из {len(_CHECKOUT_STEPS)}. {esc(title)}",
         esc(prompt),
     ]
     if current:
@@ -1086,7 +1080,6 @@ def edit_menu_screen(customer: Customer) -> Screen:
         [cb("Имя", "co:edit:name"), cb("Телефон", "co:edit:phone")],
         [cb("Город", "co:edit:city"), cb("Адрес", "co:edit:address")],
         [cb("Доставка", "co:edit:delivery"), cb("Комментарий", "co:edit:comment")],
-        [cb("День рождения", "co:edit:birthday")],
         [cb("Назад к заказу", "co:summary")],
     ]
     return Screen(

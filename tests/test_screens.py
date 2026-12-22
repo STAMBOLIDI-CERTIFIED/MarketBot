@@ -166,6 +166,23 @@ def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
     assert "Отменено продавцом" in cancelled_screen.plain_text()
 
 
+def test_checkout_and_edit_menu_have_no_manual_birthday_step(shop):
+    _repo, _service, _settings, _db = shop
+    customer = Customer.from_dict({"name": "Иван Петров"})
+    comment = ui.checkout_prompt("comment", customer, 1)
+    comment_callbacks = [
+        button.callback_data for row in comment.buttons for button in row
+    ]
+    assert "Шаг 6 из 6" in comment.plain_text()
+    assert "co:comment_skip" in comment_callbacks
+    assert "co:birthday_skip" not in comment_callbacks
+    edit_menu = ui.edit_menu_screen(customer)
+    edit_callbacks = [
+        button.callback_data for row in edit_menu.buttons for button in row
+    ]
+    assert "co:edit:birthday" not in edit_callbacks
+
+
 def test_order_greeting_for_new_year_and_birthday(shop, make_order):
     repo, _service, settings, _db = shop
     order, _product, _ = make_order()
@@ -180,6 +197,7 @@ def test_order_greeting_for_new_year_and_birthday(shop, make_order):
     holiday_text = ui.payment_screen(settings, holiday).plain_text()
     assert "С наступающим Новым годом" in holiday_text
     assert "с днём рождения" in holiday_text
+    assert "Спасибо за заказ!" in holiday_text
     assert "Иван" in holiday_text
     assert "С наступающим Новым годом" in ui.order_detail_screen(
         settings, holiday, items
@@ -193,6 +211,17 @@ def test_order_greeting_for_new_year_and_birthday(shop, make_order):
     new_year_text = ui.payment_screen(settings, new_year).plain_text()
     assert "С Новым годом" in new_year_text
     assert "с днём рождения" in new_year_text
+    assert "Спасибо за заказ!" in new_year_text
+
+    no_birthday_holiday = replace(
+        order,
+        birthday="",
+        created_at=int(datetime(2026, 12, 25, 12, 0, tzinfo=zone).timestamp()),
+    )
+    no_birthday_text = ui.payment_screen(settings, no_birthday_holiday).plain_text()
+    assert "С наступающим Новым годом" in no_birthday_text
+    assert "Спасибо за заказ!" in no_birthday_text
+    assert "с днём рождения" not in no_birthday_text
 
     regular = replace(
         order,
@@ -205,10 +234,12 @@ def test_order_greeting_for_new_year_and_birthday(shop, make_order):
 
     no_holiday = replace(
         order,
-        birthday="15.06",
+        birthday="",
         created_at=int(datetime(2026, 6, 20, 12, 0, tzinfo=zone).timestamp()),
     )
-    assert "с днём рождения" not in ui.payment_screen(settings, no_holiday).plain_text()
+    no_holiday_text = ui.payment_screen(settings, no_holiday).plain_text()
+    assert "с днём рождения" not in no_holiday_text
+    assert "Новым годом" not in no_holiday_text
 
 
 def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):

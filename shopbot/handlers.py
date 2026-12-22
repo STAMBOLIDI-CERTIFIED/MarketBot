@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from aiogram import Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import CallbackQuery, Message
 
 from . import ui
@@ -58,7 +58,6 @@ CHECKOUT_STATES = {
     "address": State.CHECKOUT_ADDRESS.value,
     "delivery": State.CHECKOUT_DELIVERY.value,
     "comment": State.CHECKOUT_COMMENT.value,
-    "birthday": State.CHECKOUT_BIRTHDAY.value,
 }
 
 BACK_TARGETS = {
@@ -68,7 +67,6 @@ BACK_TARGETS = {
     State.CHECKOUT_ADDRESS.value: "city",
     State.CHECKOUT_DELIVERY.value: "address",
     State.CHECKOUT_COMMENT.value: "delivery",
-    State.CHECKOUT_BIRTHDAY.value: "comment",
     State.SUMMARY.value: "cart",
     State.CONSENT.value: "cart",
 }
@@ -190,6 +188,24 @@ class BotHandlers:
     def _data(self, ctx: Ctx) -> dict[str, Any]:
         session = self._session(ctx)
         return dict(session.data) if session else {}
+
+    async def _telegram_birthday(self, user_id: int) -> str:
+        bot = getattr(self.renderer, "bot", None)
+        if bot is None:
+            return ""
+        try:
+            chat = await bot.get_chat(user_id)
+        except TelegramAPIError as exc:
+            logger.info("telegram birthdate is unavailable for user %s: %s", user_id, exc)
+            return ""
+        birthdate = getattr(chat, "birthdate", None)
+        if birthdate is None:
+            return ""
+        try:
+            return validate_birthday(f"{birthdate.day:02d}.{birthdate.month:02d}")
+        except (AttributeError, TypeError, ValueError, ValidationError):
+            logger.warning("telegram returned invalid birthdate for user %s", user_id)
+            return ""
 
     def _save(
         self,
@@ -739,9 +755,10 @@ class BotHandlers:
             return
         data = self._data(ctx)
         customer = Customer.from_dict(data.get("customer"))
+        customer.birthday = await self._telegram_birthday(ctx.user_id)
         if not customer.name:
             customer.name = (ctx.full_name or "").strip()[:80]
-            data["customer"] = customer.as_dict()
+        data["customer"] = customer.as_dict()
         data.setdefault("checkout_token", secrets.token_hex(8))
         data.pop("return_to_summary", None)
         await self._prompt(ctx, "name", data=data, new=False)
@@ -862,15 +879,7 @@ class BotHandlers:
             customer = Customer.from_dict(session_data.get("customer"))
             customer.comment = ""
             session_data["customer"] = customer.as_dict()
-            await self._after_checkout_field(ctx, session_data, "birthday")
-            return
-        if data == "co:birthday_skip":
-            session_data = self._data(ctx)
-            customer = Customer.from_dict(session_data.get("customer"))
-            customer.birthday = ""
-            session_data["customer"] = customer.as_dict()
-            session_data.pop("return_to_summary", None)
-            await self._show_summary(ctx, data=session_data)
+            await self._after_checkout_field(ctx, session_data, "summary")
             return
         if data == "co:summary":
             session_data = self._data(ctx)
@@ -896,6 +905,8 @@ class BotHandlers:
     async def _confirm_order(self, ctx: Ctx) -> None:
         data = self._data(ctx)
         customer = Customer.from_dict(data.get("customer"))
+        customer.birthday = await self._telegram_birthday(ctx.user_id)
+        data["customer"] = customer.as_dict()
         if not customer.delivery:
             await self._show_delivery(ctx, data=data)
             return
@@ -961,9 +972,6 @@ class BotHandlers:
         if state == State.CHECKOUT_COMMENT.value:
             await self._text_comment(ctx, text, data)
             return
-        if state == State.CHECKOUT_BIRTHDAY.value:
-            await self._text_birthday(ctx, text, data)
-            return
         if state == State.ADMIN_ADD.value:
             await self._admin_add_text(ctx, text, data)
             return
@@ -992,7 +1000,7 @@ class BotHandlers:
         return customer
 
     async def _after_checkout_field(self, ctx: Ctx, data: dict[str, Any], next_field: str) -> None:
-        if data.pop("return_to_summary", False):
+        if data.pop("return_to_summary", False) or next_field == "summary":
             await self._show_summary(ctx, data=data, new=True)
             return
         if next_field == "delivery":
@@ -1044,19 +1052,7 @@ class BotHandlers:
             await self._prompt(ctx, "comment", data=data, error=exc.message, new=True)
             return
         self._set_customer(data, comment=comment)
-        await self._after_checkout_field(ctx, data, "birthday")
-
-    async def _text_birthday(self, ctx: Ctx, text: str, data: dict[str, Any]) -> None:
-        try:
-            birthday = validate_birthday(text)
-        except ValidationError as exc:
-            await self._prompt(
-                ctx, "birthday", data=data, error=exc.message, new=True
-            )
-            return
-        self._set_customer(data, birthday=birthday)
-        data.pop("return_to_summary", None)
-        await self._show_summary(ctx, data=data, new=True)
+        await self._after_checkout_field(ctx, data, "summary")
 
     # ---------- payment and receipts ----------
 

@@ -132,7 +132,6 @@ class State(str, Enum):
     CHECKOUT_ADDRESS = "checkout_address"
     CHECKOUT_DELIVERY = "checkout_delivery"
     CHECKOUT_COMMENT = "checkout_comment"
-    CHECKOUT_BIRTHDAY = "checkout_birthday"
     SUMMARY = "summary"
     AWAITING_PAYMENT = "awaiting_payment"
     RECEIPT = "receipt"

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
-from aiogram.types import CallbackQuery, Chat, DirectMessagesTopic, Message, User
+from aiogram.types import Birthdate, CallbackQuery, Chat, DirectMessagesTopic, Message, User
 
 from shopbot import ui
 from shopbot.handlers import BotHandlers, Ctx
@@ -15,8 +16,19 @@ class FakeMessage:
         self.message_id = message_id
 
 
+class FakeBot:
+    def __init__(self, birthdate: Birthdate | None = None) -> None:
+        self.birthdate = birthdate
+        self.requested_user_ids: list[int] = []
+
+    async def get_chat(self, user_id: int):
+        self.requested_user_ids.append(user_id)
+        return SimpleNamespace(birthdate=self.birthdate)
+
+
 class FakeRenderer:
-    def __init__(self) -> None:
+    def __init__(self, bot=None) -> None:
+        self.bot = bot
         self.message_id = 100
         self.sent: list[tuple[int, int | None, ui.Screen]] = []
         self.edited: list[tuple[int, int, ui.Screen]] = []
@@ -136,10 +148,47 @@ def test_text_input_replaces_previous_bot_message(shop):
     asyncio.run(run())
 
 
+def test_checkout_without_telegram_birthday_skips_birthday_greeting_data(shop):
+    repo, service, settings, _db = shop
+    renderer = FakeRenderer(FakeBot())
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+
+    async def run():
+        ctx = buyer_ctx()
+        await handlers._route(ctx, f"add:{product.id}")
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "checkout")
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "consent:yes")
+
+        ctx.message_id = None
+        await handlers._on_text(ctx, "Иван Петров")
+        await handlers._on_text(ctx, "+7 912 345-67-89")
+        await handlers._on_text(ctx, "Москва")
+        await handlers._on_text(ctx, "ул. Ленина, д. 1")
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "co:delivery:cdek")
+        assert handlers._state(ctx) == "checkout_comment"
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "co:comment_skip")
+        assert handlers._state(ctx) == "summary"
+        assert handlers._data(ctx)["customer"]["birthday"] == ""
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "co:confirm")
+        order = service.user_orders(ctx.user_id)[0]
+        assert order.birthday == ""
+        assert ctx.user_id in renderer.bot.requested_user_ids
+
+    asyncio.run(run())
+
+
 def test_buyer_checkout_and_owner_fulfillment(shop):
     repo, service, settings, _db = shop
     settings.owner_id = 999
-    renderer = FakeRenderer()
+    renderer = FakeRenderer(FakeBot(Birthdate(day=31, month=12)))
     handlers = BotHandlers(settings, repo, service, renderer)
     product = repo.products(active_only=True)[0]
 
@@ -175,10 +224,8 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
 
         ctx.message_id = None
         await handlers._on_text(ctx, "Позвоните за час")
-        assert handlers._state(ctx) == "checkout_birthday"
-
-        await handlers._on_text(ctx, "31.12")
         assert handlers._state(ctx) == "summary"
+        assert ctx.user_id in renderer.bot.requested_user_ids
 
         ctx.message_id = renderer.message_id
         await handlers._route(ctx, "co:confirm")
