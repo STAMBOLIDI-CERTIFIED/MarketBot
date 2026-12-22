@@ -28,7 +28,7 @@ def test_create_order_reserves_stock_and_clears_cart(shop, make_order):
     assert order.consent_version == settings.consent_version
 
 
-def test_delivery_price_uses_largest_item_size(shop):
+def test_delivery_price_sums_each_item_size(shop):
     repo, service, _settings, _db = shop
     category = repo.categories()[0]
 
@@ -52,11 +52,19 @@ def test_delivery_price_uses_largest_item_size(shop):
     assert service.delivery_price("cdek", service.get_cart(1)) == 30_000
 
     repo.add_to_cart(1, medium.id, 1)
-    assert service.delivery_price("cdek", service.get_cart(1)) == 50_000
+    assert service.delivery_price("cdek", service.get_cart(1)) == 80_000
 
-    repo.add_to_cart(1, large.id, 1)
-    assert service.delivery_price("cdek", service.get_cart(1)) == 100_000
-    assert service.summary(1, "cdek").totals.delivery == 100_000
+    repo.add_to_cart(1, large.id, 2)
+    assert service.delivery_price("cdek", service.get_cart(1)) == 280_000
+    assert service.summary(1, "cdek").totals.delivery == 280_000
+
+    repo.add_to_cart(2, large.id, 1)
+    repo.add_to_cart(2, medium.id, 1)
+    assert service.delivery_price("cdek", service.get_cart(2)) == 150_000
+
+    repo.add_to_cart(3, medium.id, 1)
+    repo.add_to_cart(3, small.id, 1)
+    assert service.delivery_price("cdek", service.get_cart(3)) == 80_000
 
 
 def test_create_order_is_idempotent(shop, make_order):

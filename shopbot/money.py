@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
@@ -64,8 +65,25 @@ def delivery_cost(
     prices: dict[str, int],
     free_from_kopecks: int = 0,
 ) -> int:
+    return delivery_total_cost(
+        (size,),
+        goods_total_kopecks,
+        prices,
+        free_from_kopecks,
+    )
+
+
+def delivery_total_cost(
+    sizes: Iterable[str],
+    goods_total_kopecks: int,
+    prices: dict[str, int],
+    free_from_kopecks: int = 0,
+) -> int:
     if free_from_kopecks > 0 and goods_total_kopecks >= free_from_kopecks:
         return 0
-    if size not in prices:
-        raise MoneyError("unknown delivery size")
-    return prices[size]
+    total = 0
+    for size in sizes:
+        if size not in prices:
+            raise MoneyError("unknown delivery size")
+        total += prices[size]
+    return total

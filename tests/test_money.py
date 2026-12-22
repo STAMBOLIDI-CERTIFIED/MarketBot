@@ -5,6 +5,7 @@ import pytest
 from shopbot.money import (
     MoneyError,
     delivery_cost,
+    delivery_total_cost,
     discounted_price,
     format_rub,
     line_amounts,
@@ -73,3 +74,14 @@ def test_delivery_cost():
     assert delivery_cost("large", 49_999, prices, free_from_kopecks=50_000) == 100_000
     with pytest.raises(MoneyError):
         delivery_cost("unknown", 10_000, prices)
+
+
+def test_delivery_total_cost_sums_each_item():
+    prices = {"small": 30_000, "medium": 50_000, "large": 100_000}
+    assert delivery_total_cost(["small", "medium"], 10_000, prices) == 80_000
+    assert delivery_total_cost(["large", "medium"], 10_000, prices) == 150_000
+    assert delivery_total_cost(["large", "large"], 10_000, prices) == 200_000
+    assert delivery_total_cost(["small", "medium", "large"], 10_000, prices) == 180_000
+    assert delivery_total_cost(["small", "medium"], 50_000, prices, 50_000) == 0
+    with pytest.raises(MoneyError):
+        delivery_total_cost(["small", "unknown"], 10_000, prices)

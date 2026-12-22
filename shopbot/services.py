@@ -20,7 +20,7 @@ from .models import (
     OrderStatus,
     Totals,
 )
-from .money import delivery_cost
+from .money import delivery_total_cost
 from .repository import Repository
 from .utils import now_ts, plural
 from .validation import validate_customer, validate_delivery, validate_track
@@ -66,24 +66,22 @@ class ShopService:
             issues=issues,
         )
 
-    def delivery_size(self, cart: CartView) -> str:
-        sizes = [
-            line.product.delivery_size
-            if line.product.delivery_size in DELIVERY_SIZE_ORDER
-            else DeliverySize.MEDIUM.value
-            for line in cart.lines
-        ]
-        return max(
-            sizes,
-            key=DELIVERY_SIZE_ORDER.__getitem__,
-            default=DeliverySize.MEDIUM.value,
-        )
+    def delivery_sizes(self, cart: CartView) -> list[str]:
+        sizes: list[str] = []
+        for line in cart.lines:
+            size = (
+                line.product.delivery_size
+                if line.product.delivery_size in DELIVERY_SIZE_ORDER
+                else DeliverySize.MEDIUM.value
+            )
+            sizes.extend([size] * line.qty)
+        return sizes
 
     def delivery_price(self, method: str, cart: CartView) -> int:
         try:
             validate_delivery(method)
-            return delivery_cost(
-                self.delivery_size(cart),
+            return delivery_total_cost(
+                self.delivery_sizes(cart),
                 cart.goods_total,
                 self.settings.delivery_size_prices,
                 self.settings.free_delivery_from_kopecks,
