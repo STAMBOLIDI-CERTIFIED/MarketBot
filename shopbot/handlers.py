@@ -112,11 +112,14 @@ class Ctx:
 
     @classmethod
     def from_message(cls, message: Message) -> "Ctx | None":
-        user = message.from_user
+        topic = message.direct_messages_topic
+        # In channel direct messages the channel owner can write on behalf of
+        # the channel, which makes from_user the shared Channel_Bot account.
+        # The topic user is the real customer whose conversation this is.
+        user = topic.user if topic and topic.user else message.from_user
         if user is None:
             return None
         chat = message.chat
-        topic = message.direct_messages_topic
         return cls(
             user_id=user.id,
             username=user.username,
@@ -124,7 +127,7 @@ class Ctx:
             chat_id=chat.id,
             chat_type=chat.type,
             topic_id=topic.topic_id if topic else None,
-            is_dm=bool(getattr(chat, "is_direct_messages", False)),
+            is_dm=bool(getattr(chat, "is_direct_messages", False) or topic is not None),
             message_id=None,
         )
 
@@ -133,9 +136,9 @@ class Ctx:
         message = callback.message
         if not isinstance(message, Message):
             return None
-        user = callback.from_user
-        chat = message.chat
         topic = message.direct_messages_topic
+        user = topic.user if topic and topic.user else callback.from_user
+        chat = message.chat
         return cls(
             user_id=user.id,
             username=user.username,
@@ -143,7 +146,7 @@ class Ctx:
             chat_id=chat.id,
             chat_type=chat.type,
             topic_id=topic.topic_id if topic else None,
-            is_dm=bool(getattr(chat, "is_direct_messages", False)),
+            is_dm=bool(getattr(chat, "is_direct_messages", False) or topic is not None),
             message_id=message.message_id,
         )
 

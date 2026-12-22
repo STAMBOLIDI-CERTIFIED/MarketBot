@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+
+from aiogram.types import CallbackQuery, Chat, DirectMessagesTopic, Message, User
 
 from shopbot import ui
 from shopbot.handlers import BotHandlers, Ctx
@@ -157,6 +160,70 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
         owner.message_id = renderer.message_id
         await handlers._route(owner, f"admin:order:{order.id}")
         assert handlers._state(owner) == "admin_order"
+
+    asyncio.run(run())
+
+
+def test_channel_dm_uses_topic_user_and_continues_checkout(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+
+    customer = User(
+        id=818439646,
+        is_bot=False,
+        first_name="Иван",
+        last_name="Петров",
+        username="buyer",
+    )
+    channel_bot = User(
+        id=136817688,
+        is_bot=True,
+        first_name="Channel",
+        username="Channel_Bot",
+    )
+    chat = Chat(id=-2075778878274, type="supergroup", is_direct_messages=True)
+    topic = DirectMessagesTopic(topic_id=customer.id, user=customer)
+    message = Message(
+        message_id=1,
+        date=datetime.now(timezone.utc),
+        chat=chat,
+        from_user=channel_bot,
+        direct_messages_topic=topic,
+    )
+    callback = CallbackQuery(
+        id="callback-1",
+        from_user=channel_bot,
+        chat_instance="chat-instance",
+        message=message,
+    )
+
+    async def run():
+        ctx = Ctx.from_message(message)
+        callback_ctx = Ctx.from_callback(callback)
+        assert ctx is not None
+        assert callback_ctx is not None
+        assert ctx.user_id == customer.id
+        assert callback_ctx.user_id == customer.id
+        assert ctx.is_dm and callback_ctx.is_dm
+
+        await handlers._route(ctx, f"add:{product.id}")
+        assert handlers._state(ctx) == "cart"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "checkout")
+        assert handlers._state(ctx) == "consent"
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, "consent:yes")
+        assert handlers._state(ctx) == "checkout_name"
+
+        ctx.message_id = None
+        await handlers._on_text(ctx, "Иван Петров")
+        assert handlers._state(ctx) == "checkout_phone"
+        assert repo.get_session(customer.id).data["customer"]["name"] == "Иван Петров"
 
     asyncio.run(run())
 
