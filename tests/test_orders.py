@@ -5,6 +5,7 @@ import pytest
 from shopbot.errors import OrderError, StockError, ValidationError
 from shopbot.models import OrderStatus
 from shopbot.utils import now_ts
+from shopbot.validation import validate_birthday
 
 CUSTOMER = {
     "name": "Иван Петров",
@@ -22,13 +23,14 @@ def test_create_order_reserves_stock_and_clears_cart(shop, make_order):
     assert created is True
     assert order.status == OrderStatus.AWAITING_PAYMENT.value
     assert order.public_number
-    assert order.total_kopecks == product.unit_price + 50_000
+    assert order.delivery_kopecks == 0
+    assert order.total_kopecks == product.unit_price
     assert repo.get_product(product.id).reserved == 1
     assert service.get_cart(1).is_empty
     assert order.consent_version == settings.consent_version
 
 
-def test_delivery_price_sums_each_item_size(shop):
+def test_delivery_price_uses_parcel_formula_and_cdek_is_payable_on_receipt(shop):
     repo, service, _settings, _db = shop
     category = repo.categories()[0]
 
@@ -49,22 +51,59 @@ def test_delivery_price_sums_each_item_size(shop):
     large = add("Крупный товар", "large")
 
     repo.add_to_cart(1, small.id, 1)
-    assert service.delivery_price("cdek", service.get_cart(1)) == 30_000
+    assert service.delivery_price("cdek", service.get_cart(1)) == 0
+    assert service.delivery_price("yandex", service.get_cart(1)) == 30_000
+    assert service.delivery_price("wb", service.get_cart(1)) == 30_000
+    assert service.delivery_price("ozon", service.get_cart(1)) == 30_000
 
     repo.add_to_cart(1, medium.id, 1)
-    assert service.delivery_price("cdek", service.get_cart(1)) == 80_000
+    assert service.delivery_price("yandex", service.get_cart(1)) == 70_000
 
     repo.add_to_cart(1, large.id, 2)
-    assert service.delivery_price("cdek", service.get_cart(1)) == 280_000
-    assert service.summary(1, "cdek").totals.delivery == 280_000
+    assert service.delivery_price("yandex", service.get_cart(1)) == 200_000
+    assert service.summary(1, "yandex").totals.delivery == 200_000
+    assert service.summary(1, "cdek").totals.delivery == 0
 
     repo.add_to_cart(2, large.id, 1)
     repo.add_to_cart(2, medium.id, 1)
-    assert service.delivery_price("cdek", service.get_cart(2)) == 150_000
+    assert service.delivery_price("yandex", service.get_cart(2)) == 130_000
 
     repo.add_to_cart(3, medium.id, 1)
     repo.add_to_cart(3, small.id, 1)
-    assert service.delivery_price("cdek", service.get_cart(3)) == 80_000
+    assert service.delivery_price("yandex", service.get_cart(3)) == 70_000
+
+    repo.add_to_cart(4, large.id, 2)
+    assert service.delivery_price("yandex", service.get_cart(4)) == 150_000
+
+
+def test_validate_birthday_formats_and_rejects_invalid_dates():
+    assert validate_birthday("") == ""
+    assert validate_birthday("31.12") == "31.12"
+    assert validate_birthday("1.2.1990") == "01.02"
+    assert validate_birthday("29.02") == "29.02"
+    with pytest.raises(ValidationError):
+        validate_birthday("31.02")
+    with pytest.raises(ValidationError):
+        validate_birthday("birthday")
+
+
+def test_order_stores_birthday(shop, make_order):
+    repo, service, settings, _db = shop
+    product = repo.products(active_only=True)[0]
+    repo.save_consent(1, settings.consent_version)
+    repo.add_to_cart(1, product.id, 1)
+    order, _created, _ = service.create_order(
+        user_id=1,
+        chat_id=1001,
+        topic_id=7,
+        username="buyer1",
+        data={
+            "customer": dict(CUSTOMER, birthday="31.12"),
+            "checkout_token": "birthday-token",
+        },
+    )
+    assert order.birthday == "31.12"
+    assert repo.get_order(order.id).birthday == "31.12"
 
 
 def test_create_order_is_idempotent(shop, make_order):

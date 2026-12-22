@@ -14,6 +14,7 @@ CUSTOMER = {
     "address": "ул. Ленина, д. 1, кв. 2",
     "delivery": "cdek",
     "comment": "",
+    "birthday": "",
 }
 
 
@@ -24,9 +25,9 @@ def shop():
     repo = Repository(db)
     assert repo.seed_demo() == 3
     settings = Settings(
-        delivery_cdek_small_kopecks=30_000,
-        delivery_cdek_medium_kopecks=50_000,
-        delivery_cdek_large_kopecks=100_000,
+        delivery_small_kopecks=30_000,
+        delivery_medium_kopecks=50_000,
+        delivery_large_kopecks=100_000,
         free_delivery_from_kopecks=0,
         reserve_minutes=30,
         consent_version="1",
@@ -38,9 +39,9 @@ def shop():
         privacy_url="https://example.com/privacy",
     )
     settings.delivery_size_prices = {
-        "small": settings.delivery_cdek_small_kopecks,
-        "medium": settings.delivery_cdek_medium_kopecks,
-        "large": settings.delivery_cdek_large_kopecks,
+        "small": settings.delivery_small_kopecks,
+        "medium": settings.delivery_medium_kopecks,
+        "large": settings.delivery_large_kopecks,
     }
     service = ShopService(repo, settings)
     yield repo, service, settings, db

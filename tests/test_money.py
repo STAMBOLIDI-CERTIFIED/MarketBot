@@ -4,6 +4,7 @@ import pytest
 
 from shopbot.money import (
     MoneyError,
+    additional_delivery_cost,
     delivery_cost,
     delivery_total_cost,
     discounted_price,
@@ -76,12 +77,19 @@ def test_delivery_cost():
         delivery_cost("unknown", 10_000, prices)
 
 
-def test_delivery_total_cost_sums_each_item():
+def test_additional_delivery_cost_rounds_half_up_to_100_rubles():
+    assert additional_delivery_cost(30_000) == 20_000
+    assert additional_delivery_cost(50_000) == 30_000
+    assert additional_delivery_cost(100_000) == 50_000
+
+
+def test_delivery_total_cost_uses_largest_full_and_extras_half_price():
     prices = {"small": 30_000, "medium": 50_000, "large": 100_000}
-    assert delivery_total_cost(["small", "medium"], 10_000, prices) == 80_000
-    assert delivery_total_cost(["large", "medium"], 10_000, prices) == 150_000
-    assert delivery_total_cost(["large", "large"], 10_000, prices) == 200_000
-    assert delivery_total_cost(["small", "medium", "large"], 10_000, prices) == 180_000
+    assert delivery_total_cost(["small", "medium"], 10_000, prices) == 70_000
+    assert delivery_total_cost(["large", "medium"], 10_000, prices) == 130_000
+    assert delivery_total_cost(["large", "large"], 10_000, prices) == 150_000
+    assert delivery_total_cost(["small", "small"], 10_000, prices) == 50_000
+    assert delivery_total_cost(["small", "medium", "large"], 10_000, prices) == 150_000
     assert delivery_total_cost(["small", "medium"], 50_000, prices, 50_000) == 0
     with pytest.raises(MoneyError):
         delivery_total_cost(["small", "unknown"], 10_000, prices)

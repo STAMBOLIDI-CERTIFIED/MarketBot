@@ -73,17 +73,30 @@ def delivery_cost(
     )
 
 
+def additional_delivery_cost(price_kopecks: int) -> int:
+    """Return the price of an extra parcel: 50% of the tariff, rounded up to 100 ₽."""
+    if price_kopecks < 0:
+        raise MoneyError("price must not be negative")
+    return ((price_kopecks + 19_999) // 20_000) * 10_000
+
+
 def delivery_total_cost(
     sizes: Iterable[str],
     goods_total_kopecks: int,
     prices: dict[str, int],
     free_from_kopecks: int = 0,
 ) -> int:
+    """Price several parcels: the largest one is full price, each extra is half price."""
     if free_from_kopecks > 0 and goods_total_kopecks >= free_from_kopecks:
         return 0
-    total = 0
+    parcel_prices: list[int] = []
     for size in sizes:
         if size not in prices:
             raise MoneyError("unknown delivery size")
-        total += prices[size]
-    return total
+        parcel_prices.append(prices[size])
+    if not parcel_prices:
+        return 0
+    parcel_prices.sort(reverse=True)
+    return parcel_prices[0] + sum(
+        additional_delivery_cost(price) for price in parcel_prices[1:]
+    )

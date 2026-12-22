@@ -87,6 +87,9 @@ CANCELLABLE_AFTER_CONFIRM = {
 
 class DeliveryMethod(str, Enum):
     CDEK = "cdek"
+    YANDEX = "yandex"
+    WB = "wb"
+    OZON = "ozon"
 
 
 class DeliverySize(str, Enum):
@@ -97,8 +100,9 @@ class DeliverySize(str, Enum):
 
 DELIVERY_LABELS: dict[str, str] = {
     DeliveryMethod.CDEK.value: "СДЭК",
-    "post": "Почта России",
-    "courier": "Курьер",
+    DeliveryMethod.YANDEX.value: "Яндекс",
+    DeliveryMethod.WB.value: "ВБ",
+    DeliveryMethod.OZON.value: "Озон",
 }
 
 DELIVERY_SIZE_LABELS: dict[str, str] = {
@@ -128,6 +132,7 @@ class State(str, Enum):
     CHECKOUT_ADDRESS = "checkout_address"
     CHECKOUT_DELIVERY = "checkout_delivery"
     CHECKOUT_COMMENT = "checkout_comment"
+    CHECKOUT_BIRTHDAY = "checkout_birthday"
     SUMMARY = "summary"
     AWAITING_PAYMENT = "awaiting_payment"
     RECEIPT = "receipt"
@@ -297,6 +302,7 @@ class Customer:
     address: str = ""
     delivery: str = ""
     comment: str = ""
+    birthday: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "Customer":
@@ -308,6 +314,7 @@ class Customer:
             address=str(source.get("address", "")),
             delivery=str(source.get("delivery", "")),
             comment=str(source.get("comment", "")),
+            birthday=str(source.get("birthday", "")),
         )
 
     def as_dict(self) -> dict[str, str]:
@@ -318,6 +325,7 @@ class Customer:
             "address": self.address,
             "delivery": self.delivery,
             "comment": self.comment,
+            "birthday": self.birthday,
         }
 
 
@@ -389,6 +397,7 @@ class Order:
     address: str
     delivery_method: str
     comment: str
+    birthday: str
     subtotal_kopecks: int
     discount_kopecks: int
     delivery_kopecks: int
@@ -449,6 +458,11 @@ class Order:
             address=row["address"],
             delivery_method=row["delivery_method"],
             comment=row["comment"] or "",
+            birthday=(
+                row["birthday"]
+                if "birthday" in row.keys() and row["birthday"]
+                else ""
+            ),
             subtotal_kopecks=row["subtotal_kopecks"],
             discount_kopecks=row["discount_kopecks"],
             delivery_kopecks=row["delivery_kopecks"],

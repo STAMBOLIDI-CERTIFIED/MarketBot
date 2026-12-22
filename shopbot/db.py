@@ -31,6 +31,9 @@ MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "order_items": (
         ("selected_option", "TEXT NOT NULL DEFAULT ''"),
     ),
+    "orders": (
+        ("birthday", "TEXT NOT NULL DEFAULT ''"),
+    ),
 }
 
 if _psycopg is not None:
@@ -140,6 +143,8 @@ class Database:
             else:
                 rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
                 existing = {row[1] for row in rows}
+            if not existing:
+                continue
             for name, definition in columns:
                 if name not in existing:
                     self.conn.execute(

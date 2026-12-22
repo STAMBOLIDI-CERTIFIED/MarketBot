@@ -458,11 +458,11 @@ class Repository:
             INSERT INTO orders(
                 public_number, user_id, chat_id, topic_id, username,
                 customer_name, phone, city, address, delivery_method, comment,
-                subtotal_kopecks, discount_kopecks, delivery_kopecks, total_kopecks,
+                birthday, subtotal_kopecks, discount_kopecks, delivery_kopecks, total_kopecks,
                 status, reserve_expires_at, created_at, updated_at,
                 idempotency_key, consent_version, consent_at
             ) VALUES(
-                NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?, ?, ?, ?
+                NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_payment', ?, ?, ?, ?, ?, ?
             )
             RETURNING id
             """,
@@ -477,6 +477,7 @@ class Repository:
                 customer.address,
                 customer.delivery,
                 customer.comment,
+                customer.birthday,
                 totals.subtotal,
                 totals.discount,
                 totals.delivery,

@@ -50,12 +50,48 @@ def test_database_url_loads_from_env(monkeypatch, tmp_path):
 
 
 def test_delivery_size_prices_load_defaults(monkeypatch, tmp_path):
-    monkeypatch.delenv("DELIVERY_CDEK_SMALL_KOPECKS", raising=False)
-    monkeypatch.delenv("DELIVERY_CDEK_MEDIUM_KOPECKS", raising=False)
-    monkeypatch.delenv("DELIVERY_CDEK_LARGE_KOPECKS", raising=False)
+    for key in (
+        "DELIVERY_SMALL_KOPECKS",
+        "DELIVERY_MEDIUM_KOPECKS",
+        "DELIVERY_LARGE_KOPECKS",
+        "DELIVERY_CDEK_SMALL_KOPECKS",
+        "DELIVERY_CDEK_MEDIUM_KOPECKS",
+        "DELIVERY_CDEK_LARGE_KOPECKS",
+    ):
+        monkeypatch.delenv(key, raising=False)
     settings = Settings.load(env_file=tmp_path / "missing.env")
     assert settings.delivery_size_prices == {
         "small": 30_000,
         "medium": 50_000,
         "large": 100_000,
+    }
+
+
+def test_delivery_size_prices_load_from_new_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("DELIVERY_SMALL_KOPECKS", "31000")
+    monkeypatch.setenv("DELIVERY_MEDIUM_KOPECKS", "51000")
+    monkeypatch.setenv("DELIVERY_LARGE_KOPECKS", "101000")
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.delivery_size_prices == {
+        "small": 31_000,
+        "medium": 51_000,
+        "large": 101_000,
+    }
+
+
+def test_delivery_size_prices_fall_back_to_old_cdek_env(monkeypatch, tmp_path):
+    for key in (
+        "DELIVERY_SMALL_KOPECKS",
+        "DELIVERY_MEDIUM_KOPECKS",
+        "DELIVERY_LARGE_KOPECKS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DELIVERY_CDEK_SMALL_KOPECKS", "32000")
+    monkeypatch.setenv("DELIVERY_CDEK_MEDIUM_KOPECKS", "52000")
+    monkeypatch.setenv("DELIVERY_CDEK_LARGE_KOPECKS", "102000")
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.delivery_size_prices == {
+        "small": 32_000,
+        "medium": 52_000,
+        "large": 102_000,
     }

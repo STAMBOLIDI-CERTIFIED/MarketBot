@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from datetime import datetime
+
 from .errors import ValidationError
 from .models import DeliveryMethod
 from .money import MoneyError, parse_rub_to_kopecks
@@ -45,6 +48,36 @@ def validate_phone(raw: str) -> str:
     return phone
 
 
+_BIRTHDAY_RE = re.compile(r"^(\d{1,2})[.\-/](\d{1,2})(?:[.\-/](\d{2,4}))?$")
+
+
+def validate_birthday(raw: str) -> str:
+    value = one_line(raw or "")
+    if not value or value.lower() in {"-", "нет", "пропустить"}:
+        return ""
+    match = _BIRTHDAY_RE.fullmatch(value)
+    if match is None:
+        raise ValidationError(
+            "birthday",
+            "Введите дату рождения в формате ДД.ММ, например 31.12, или пропустите шаг.",
+        )
+    day, month = int(match.group(1)), int(match.group(2))
+    year_text = match.group(3)
+    if year_text:
+        year = int(year_text)
+        if len(year_text) == 2:
+            year += 2000
+        if not 1900 <= year <= datetime.now().year:
+            raise ValidationError("birthday", "Проверьте год рождения.")
+    else:
+        year = 2000
+    try:
+        datetime(year, month, day)
+    except ValueError as exc:
+        raise ValidationError("birthday", "Такой даты не существует.") from exc
+    return f"{day:02d}.{month:02d}"
+
+
 def validate_delivery(raw: str) -> str:
     if raw not in {method.value for method in DeliveryMethod}:
         raise ValidationError("delivery", "Выберите способ доставки кнопкой.")
@@ -59,6 +92,7 @@ def validate_customer(data: dict[str, str]) -> dict[str, str]:
         "address": validate_address(data.get("address", "")),
         "delivery": validate_delivery(data.get("delivery", "")),
         "comment": validate_comment(data.get("comment", "")),
+        "birthday": validate_birthday(data.get("birthday", "")),
     }
 
 

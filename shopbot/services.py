@@ -80,6 +80,8 @@ class ShopService:
     def delivery_price(self, method: str, cart: CartView) -> int:
         try:
             validate_delivery(method)
+            if method == DeliveryMethod.CDEK.value:
+                return 0
             return delivery_total_cost(
                 self.delivery_sizes(cart),
                 cart.goods_total,

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS orders (
     address TEXT NOT NULL,
     delivery_method TEXT NOT NULL,
     comment TEXT NOT NULL DEFAULT '',
+    birthday TEXT NOT NULL DEFAULT '',
     subtotal_kopecks BIGINT NOT NULL,
     discount_kopecks BIGINT NOT NULL,
     delivery_kopecks BIGINT NOT NULL,
