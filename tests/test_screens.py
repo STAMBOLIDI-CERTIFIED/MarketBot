@@ -108,6 +108,61 @@ def test_all_screens_serialize(shop, make_order):
                     assert data is None or len(data.encode("utf-8")) <= 64, (name, data)
 
 
+def test_orders_screen_uses_order_cards_with_hints(shop, make_order):
+    _repo, _service, settings, _db = shop
+    order, _product, _ = make_order()
+
+    screen = ui.orders_screen([order], 1, 1, settings, total=1)
+    blocks = screen.rich_message().blocks
+    order_buttons = [
+        block for block in blocks if isinstance(block, InputRichBlockButtons)
+    ]
+
+    assert len(order_buttons) == 1
+    assert order_buttons[0].buttons[0].text == f"Открыть заказ {order.public_number}"
+    assert order_buttons[0].buttons[0].callback_data == f"order:open:{order.id}"
+    assert "Всего заказов: 1" in screen.plain_text()
+    assert "Переведите сумму заказа" in screen.plain_text()
+
+
+def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
+    repo, _service, settings, _db = shop
+    order, _product, _ = make_order()
+    items = repo.get_order_items(order.id)
+
+    screen = ui.order_detail_screen(settings, order, items)
+    dumped = str(screen.rich_message().model_dump())
+
+    assert "Переведите сумму заказа" in screen.plain_text()
+    assert "Цена" in dumped
+    assert "Без скидки" not in dumped
+    callbacks = [
+        button.callback_data for row in screen.buttons for button in row
+    ]
+    assert f"pay:{order.id}" in callbacks
+    assert f"receipt:{order.id}" in callbacks
+
+    awaiting = replace(order, status=OrderStatus.AWAITING_CONFIRMATION.value)
+    awaiting_screen = ui.order_detail_screen(settings, awaiting, items)
+    awaiting_callbacks = [
+        button.callback_data
+        for row in awaiting_screen.buttons
+        for button in row
+    ]
+    assert f"receipt:{order.id}" in awaiting_callbacks
+    assert f"pay:{order.id}" not in awaiting_callbacks
+    assert "Оплата на проверке" in awaiting_screen.plain_text()
+
+    cancelled = replace(
+        order,
+        status=OrderStatus.CANCELLED.value,
+        cancel_reason="Отменено продавцом",
+    )
+    cancelled_screen = ui.order_detail_screen(settings, cancelled, items)
+    assert "Заказ отменён" in cancelled_screen.plain_text()
+    assert "Отменено продавцом" in cancelled_screen.plain_text()
+
+
 def test_delivery_screen_offers_only_cdek(shop):
     _repo, _service, settings, _db = shop
     customer = Customer.from_dict({"delivery": "cdek"})

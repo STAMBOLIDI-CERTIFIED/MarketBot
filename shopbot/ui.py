@@ -267,9 +267,30 @@ def _stock_line(product: Product) -> str:
     return f"В наличии: {product.available} {plural(product.available, 'шт.', 'шт.', 'шт.')}"
 
 
-def _order_items_table(items: list[OrderItem]) -> InputRichBlockTable:
+def _order_items_table(
+    items: list[OrderItem],
+    *,
+    compact: bool = False,
+) -> InputRichBlockTable:
     rows = []
     for item in items:
+        if compact:
+            price: Any = format_rub(item.unit_price_kopecks)
+            if item.discount_percent > 0:
+                price = [
+                    strike(format_rub(item.price_kopecks)),
+                    "\n",
+                    bold(format_rub(item.unit_price_kopecks)),
+                ]
+            rows.append(
+                [
+                    truncate(item.display_title, 40),
+                    str(item.qty),
+                    price,
+                    format_rub(item.line_total_kopecks),
+                ]
+            )
+            continue
         rows.append(
             [
                 truncate(item.display_title, 40),
@@ -279,11 +300,49 @@ def _order_items_table(items: list[OrderItem]) -> InputRichBlockTable:
                 format_rub(item.line_total_kopecks),
             ]
         )
+    if compact:
+        return table(
+            ["Товар", "Кол-во", "Цена", "Сумма"],
+            rows,
+            ["left", "center", "right", "right"],
+        )
     return table(
         ["Товар", "Кол-во", "Без скидки", "Со скидкой", "Сумма"],
         rows,
         ["left", "center", "right", "right", "right"],
     )
+
+
+_ORDER_STATUS_HINTS: dict[str, str] = {
+    OrderStatus.AWAITING_PAYMENT.value: "Переведите сумму заказа и нажмите «Я оплатил».",
+    OrderStatus.AWAITING_CONFIRMATION.value: "Оплата на проверке. Продавец скоро подтвердит заказ.",
+    OrderStatus.PAYMENT_FAILED.value: "Оплата не подтверждена. Проверьте перевод или свяжитесь с продавцом.",
+    OrderStatus.CONFIRMED.value: "Заказ подтверждён. Скоро начнём собирать.",
+    OrderStatus.ASSEMBLING.value: "Заказ собирается.",
+    OrderStatus.SHIPPED.value: "Заказ отправлен. Трек-номер указан в карточке заказа.",
+    OrderStatus.DELIVERED.value: "Заказ получен. Спасибо за покупку!",
+    OrderStatus.CANCELLED.value: "Заказ отменён. Подробности — в карточке заказа.",
+}
+
+
+def _order_status_hint(order: Order) -> str:
+    return _ORDER_STATUS_HINTS.get(
+        order.status,
+        "Откройте заказ, чтобы посмотреть подробности.",
+    )
+
+
+def _order_status_style(status: str) -> str | None:
+    if status in {OrderStatus.PAYMENT_FAILED.value, OrderStatus.CANCELLED.value}:
+        return "danger"
+    if status == OrderStatus.DELIVERED.value:
+        return "success"
+    if status in {
+        OrderStatus.AWAITING_PAYMENT.value,
+        OrderStatus.AWAITING_CONFIRMATION.value,
+    }:
+        return "primary"
+    return None
 
 
 def _totals_table(
@@ -1112,38 +1171,74 @@ def orders_screen(
     page: int,
     pages: int,
     settings: Settings,
+    *,
+    total: int | None = None,
 ) -> Screen:
     blocks: list[Any] = [heading("Мои заказы")]
     if not orders:
-        blocks.append(paragraph("Заказов пока нет."))
+        blocks.append(
+            paragraph(
+                "Заказов пока нет. Выберите товар в каталоге — "
+                "после оформления он появится здесь."
+            )
+        )
         return Screen(
             blocks=blocks,
             buttons=[[cb("В каталог", "catalog"), cb("Корзина", "cart")]],
             fallback="<b>Мои заказы</b>\nЗаказов пока нет.",
         )
+    intro = "Новые заказы сверху. Нажмите на заказ, чтобы открыть состав, статус и доставку."
+    blocks.append(paragraph(intro))
+    if total is not None:
+        blocks.append(paragraph(f"Всего заказов: {total}"))
     if pages > 1:
         blocks.append(paragraph(f"Страница {page} из {pages}"))
     buttons: list[list[Btn]] = []
-    for order in orders:
+    fallback_buttons: list[list[Btn]] = []
+    fallback_lines = ["<b>Мои заказы</b>", esc(intro)]
+    if total is not None:
+        fallback_lines.append(f"Всего заказов: {total}")
+    if pages > 1:
+        fallback_lines.append(f"Страница {page} из {pages}")
+    for index, order in enumerate(orders):
+        if index:
+            blocks.append(divider())
+        hint = _order_status_hint(order)
         blocks.append(
             paragraph(
                 [
-                    bold(order.public_number),
+                    bold(f"Заказ {order.public_number}"),
                     "  ·  ",
-                    order.status_label,
-                    "  ·  ",
-                    format_rub(order.total_kopecks),
-                    "\n",
-                    fmt_dt(order.created_at, settings.timezone),
+                    bold(order.status_label),
                 ]
             )
         )
-        buttons.append(
+        blocks.append(
+            paragraph(
+                [
+                    f"Сумма: {format_rub(order.total_kopecks)}",
+                    "  ·  ",
+                    f"Создан: {fmt_dt(order.created_at, settings.timezone)}",
+                ]
+            )
+        )
+        blocks.append(paragraph(hint))
+        action = [
+            cb(
+                f"Открыть заказ {order.public_number}",
+                f"order:open:{order.id}",
+                _order_status_style(order.status),
+            )
+        ]
+        blocks.append(rich_buttons(action))
+        fallback_buttons.append(action)
+        fallback_lines.extend(
             [
-                cb(
-                    f"{order.public_number} — {order.status_label}",
-                    f"order:open:{order.id}",
-                )
+                "",
+                f"<b>Заказ {esc(order.public_number)}</b> — {esc(order.status_label)}",
+                f"Сумма: {esc(format_rub(order.total_kopecks))}",
+                f"Создан: {esc(fmt_dt(order.created_at, settings.timezone))}",
+                esc(hint),
             ]
         )
     nav: list[Btn] = []
@@ -1154,12 +1249,12 @@ def orders_screen(
     if nav:
         buttons.append(nav)
     buttons.append([cb("В каталог", "catalog"), cb("Корзина", "cart")])
-    fallback = ["<b>Мои заказы</b>"]
-    for order in orders:
-        fallback.append(
-            f"• {esc(order.public_number)} — {esc(order.status_label)} — {esc(format_rub(order.total_kopecks))}"
-        )
-    return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
+    return Screen(
+        blocks=blocks,
+        buttons=buttons,
+        fallback_buttons=[*fallback_buttons, *buttons],
+        fallback="\n".join(fallback_lines),
+    )
 
 
 def order_detail_screen(
@@ -1167,9 +1262,11 @@ def order_detail_screen(
     order: Order,
     items: list[OrderItem],
 ) -> Screen:
+    hint = _order_status_hint(order)
     blocks: list[Any] = [
         heading(f"Заказ {order.public_number}"),
-        paragraph(f"Статус: {order.status_label}"),
+        paragraph([bold("Статус: "), bold(order.status_label)]),
+        paragraph(hint),
         paragraph(f"Создан: {fmt_dt(order.created_at, settings.timezone)}"),
     ]
     if order.track_number:
@@ -1187,20 +1284,27 @@ def order_detail_screen(
                     f"Бронь ещё {left} {plural(left, 'минуту', 'минуты', 'минут')}."
                 )
             )
-    blocks.append(_order_items_table(items))
+    blocks.append(divider())
+    blocks.append(paragraph(bold("Состав заказа")))
+    blocks.append(_order_items_table(items, compact=True))
+    blocks.append(divider())
+    blocks.append(paragraph(bold("Сумма")))
     blocks.append(
         _totals_table(
             order.subtotal_kopecks,
             order.discount_kopecks,
             order.delivery_kopecks,
             order.total_kopecks,
+            delivery_label=f"Доставка {order.delivery_label}",
         )
     )
+    blocks.append(divider())
+    blocks.append(paragraph(bold("Получатель и доставка")))
     blocks.append(
         table(
-            ["Доставка", "Данные"],
+            ["Поле", "Данные"],
             [
-                ["Способ", order.delivery_label],
+                ["Способ доставки", order.delivery_label],
                 ["Имя", order.customer_name],
                 ["Телефон", format_phone(order.phone)],
                 ["Город", order.city],
@@ -1211,8 +1315,16 @@ def order_detail_screen(
         )
     )
     buttons: list[list[Btn]] = []
-    if order.status in {OrderStatus.AWAITING_PAYMENT.value, OrderStatus.PAYMENT_FAILED.value}:
+    if order.status in {
+        OrderStatus.AWAITING_PAYMENT.value,
+        OrderStatus.PAYMENT_FAILED.value,
+    }:
         buttons.append([cb("Я оплатил", f"pay:{order.id}", "success")])
+    if order.status in {
+        OrderStatus.AWAITING_PAYMENT.value,
+        OrderStatus.AWAITING_CONFIRMATION.value,
+        OrderStatus.PAYMENT_FAILED.value,
+    }:
         buttons.append([cb("Приложить чек", f"receipt:{order.id}")])
     row: list[Btn] = [cb("Мои заказы", "orders:1")]
     contact = settings.owner_contact_url()
@@ -1222,12 +1334,21 @@ def order_detail_screen(
     fallback = [
         f"<b>Заказ {esc(order.public_number)}</b>",
         f"Статус: {esc(order.status_label)}",
+        esc(hint),
+        f"Создан: {esc(fmt_dt(order.created_at, settings.timezone))}",
         f"Сумма: {esc(format_rub(order.total_kopecks))}",
         f"Доставка: {esc(order.delivery_label)}",
         f"Адрес: {esc(order.city)}, {esc(order.address)}",
     ]
     if order.track_number:
         fallback.append(f"Трек-номер: {esc(order.track_number)}")
+    if order.status == OrderStatus.CANCELLED.value and order.cancel_reason:
+        fallback.append(f"Причина отмены: {esc(order.cancel_reason)}")
+    for item in items:
+        fallback.append(
+            f"• {esc(item.display_title)} × {item.qty} — "
+            f"{esc(format_rub(item.line_total_kopecks))}"
+        )
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 

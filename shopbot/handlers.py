@@ -1011,7 +1011,7 @@ class BotHandlers:
         pages = _pages(total, PER_PAGE_ORDERS)
         page = min(max(1, page), pages)
         orders = self.service.user_orders(ctx.user_id, page=page, per_page=PER_PAGE_ORDERS)
-        screen = ui.orders_screen(orders, page, pages, self.settings)
+        screen = ui.orders_screen(orders, page, pages, self.settings, total=total)
         await self._respond(ctx, screen, State.ORDERS.value, {})
 
     async def _show_order(self, ctx: Ctx, order_id: int) -> None:
