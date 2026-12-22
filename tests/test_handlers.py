@@ -175,6 +175,9 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
 
         ctx.message_id = None
         await handlers._on_text(ctx, "Позвоните за час")
+        assert handlers._state(ctx) == "checkout_birthday"
+
+        await handlers._on_text(ctx, "31.12")
         assert handlers._state(ctx) == "summary"
 
         ctx.message_id = renderer.message_id
@@ -184,6 +187,7 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
 
         order = service.user_orders(ctx.user_id)[0]
         assert order.status == OrderStatus.AWAITING_PAYMENT.value
+        assert order.birthday == "31.12"
         assert service.get_cart(ctx.user_id).is_empty
         owner_message_id = service.get_order_view(order.id)[0].owner_message_id
         assert owner_message_id is not None

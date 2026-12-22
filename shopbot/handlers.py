@@ -30,6 +30,7 @@ from .repository import Repository
 from .services import ShopService
 from .validation import (
     validate_address,
+    validate_birthday,
     validate_category_title,
     validate_city,
     validate_comment,
@@ -57,6 +58,7 @@ CHECKOUT_STATES = {
     "address": State.CHECKOUT_ADDRESS.value,
     "delivery": State.CHECKOUT_DELIVERY.value,
     "comment": State.CHECKOUT_COMMENT.value,
+    "birthday": State.CHECKOUT_BIRTHDAY.value,
 }
 
 BACK_TARGETS = {
@@ -66,6 +68,7 @@ BACK_TARGETS = {
     State.CHECKOUT_ADDRESS.value: "city",
     State.CHECKOUT_DELIVERY.value: "address",
     State.CHECKOUT_COMMENT.value: "delivery",
+    State.CHECKOUT_BIRTHDAY.value: "comment",
     State.SUMMARY.value: "cart",
     State.CONSENT.value: "cart",
 }
@@ -780,7 +783,7 @@ class BotHandlers:
             await self._show_cart(ctx, error="Корзина пуста.", new=True)
             return
         customer = Customer.from_dict(data.get("customer"))
-        price = self.service.delivery_price(DeliveryMethod.CDEK.value, cart)
+        price = self.service.delivery_price(DeliveryMethod.YANDEX.value, cart)
         screen = ui.delivery_screen(self.settings, customer, price)
         if new:
             await self._respond_new(ctx, screen, State.CHECKOUT_DELIVERY.value, data)
@@ -858,6 +861,13 @@ class BotHandlers:
             session_data = self._data(ctx)
             customer = Customer.from_dict(session_data.get("customer"))
             customer.comment = ""
+            session_data["customer"] = customer.as_dict()
+            await self._after_checkout_field(ctx, session_data, "birthday")
+            return
+        if data == "co:birthday_skip":
+            session_data = self._data(ctx)
+            customer = Customer.from_dict(session_data.get("customer"))
+            customer.birthday = ""
             session_data["customer"] = customer.as_dict()
             session_data.pop("return_to_summary", None)
             await self._show_summary(ctx, data=session_data)
@@ -951,6 +961,9 @@ class BotHandlers:
         if state == State.CHECKOUT_COMMENT.value:
             await self._text_comment(ctx, text, data)
             return
+        if state == State.CHECKOUT_BIRTHDAY.value:
+            await self._text_birthday(ctx, text, data)
+            return
         if state == State.ADMIN_ADD.value:
             await self._admin_add_text(ctx, text, data)
             return
@@ -1031,6 +1044,17 @@ class BotHandlers:
             await self._prompt(ctx, "comment", data=data, error=exc.message, new=True)
             return
         self._set_customer(data, comment=comment)
+        await self._after_checkout_field(ctx, data, "birthday")
+
+    async def _text_birthday(self, ctx: Ctx, text: str, data: dict[str, Any]) -> None:
+        try:
+            birthday = validate_birthday(text)
+        except ValidationError as exc:
+            await self._prompt(
+                ctx, "birthday", data=data, error=exc.message, new=True
+            )
+            return
+        self._set_customer(data, birthday=birthday)
         data.pop("return_to_summary", None)
         await self._show_summary(ctx, data=data, new=True)
 

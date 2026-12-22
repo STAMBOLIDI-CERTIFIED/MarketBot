@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from aiogram.types import (
     BufferedInputFile,
@@ -134,6 +136,7 @@ def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
     dumped = str(screen.rich_message().model_dump())
 
     assert "Переведите сумму заказа" in screen.plain_text()
+    assert "при получении" in screen.plain_text()
     assert "Цена" in dumped
     assert "Без скидки" not in dumped
     callbacks = [
@@ -163,7 +166,52 @@ def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
     assert "Отменено продавцом" in cancelled_screen.plain_text()
 
 
-def test_delivery_screen_offers_only_cdek(shop):
+def test_order_greeting_for_new_year_and_birthday(shop, make_order):
+    repo, _service, settings, _db = shop
+    order, _product, _ = make_order()
+    items = repo.get_order_items(order.id)
+    zone = ZoneInfo(settings.timezone)
+
+    holiday = replace(
+        order,
+        birthday="25.12",
+        created_at=int(datetime(2026, 12, 25, 12, 0, tzinfo=zone).timestamp()),
+    )
+    holiday_text = ui.payment_screen(settings, holiday).plain_text()
+    assert "С наступающим Новым годом" in holiday_text
+    assert "с днём рождения" in holiday_text
+    assert "Иван" in holiday_text
+    assert "С наступающим Новым годом" in ui.order_detail_screen(
+        settings, holiday, items
+    ).plain_text()
+
+    new_year = replace(
+        order,
+        birthday="02.01",
+        created_at=int(datetime(2026, 1, 2, 12, 0, tzinfo=zone).timestamp()),
+    )
+    new_year_text = ui.payment_screen(settings, new_year).plain_text()
+    assert "С Новым годом" in new_year_text
+    assert "с днём рождения" in new_year_text
+
+    regular = replace(
+        order,
+        birthday="15.06",
+        created_at=int(datetime(2026, 6, 15, 12, 0, tzinfo=zone).timestamp()),
+    )
+    regular_text = ui.payment_screen(settings, regular).plain_text()
+    assert "с днём рождения" in regular_text
+    assert "Новым годом" not in regular_text
+
+    no_holiday = replace(
+        order,
+        birthday="15.06",
+        created_at=int(datetime(2026, 6, 20, 12, 0, tzinfo=zone).timestamp()),
+    )
+    assert "с днём рождения" not in ui.payment_screen(settings, no_holiday).plain_text()
+
+
+def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):
     _repo, _service, settings, _db = shop
     customer = Customer.from_dict({"delivery": "cdek"})
     screen = ui.delivery_screen(settings, customer, 50_000)
@@ -172,10 +220,22 @@ def test_delivery_screen_offers_only_cdek(shop):
         for row in screen.buttons
         for button in row
     ]
-    assert callbacks == ["co:delivery:cdek", "co:back"]
-    assert "СДЭК" in screen.plain_text()
-    assert "Почта" not in screen.plain_text()
-    assert "Курьер" not in screen.plain_text()
+    assert callbacks == [
+        "co:delivery:cdek",
+        "co:delivery:yandex",
+        "co:delivery:wb",
+        "co:delivery:ozon",
+        "co:back",
+    ]
+    text = screen.plain_text()
+    assert "СДЭК" in text
+    assert "при получении" in text
+    assert "Яндекс" in text
+    assert "ВБ" in text
+    assert "Озон" in text
+    assert "500 ₽" in text
+    assert "Почта" not in text
+    assert "Курьер" not in text
 
 
 def test_catalog_products_use_two_column_cards(shop):

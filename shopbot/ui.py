@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -51,7 +52,7 @@ from .money import format_rub
 from .phone import format_phone, phone_example
 from .photos import resolve_local_photo
 from .services import Summary
-from .utils import esc, fmt_date, fmt_dt, fmt_time, minutes_left, plural, truncate, username_text
+from .utils import esc, fmt_date, fmt_dt, fmt_time, minutes_left, plural, truncate, tz, username_text
 
 
 @dataclass(slots=True)
@@ -345,6 +346,38 @@ def _order_status_style(status: str) -> str | None:
     return None
 
 
+def _delivery_value(method: str, delivery: int) -> str:
+    if method == DeliveryMethod.CDEK.value and delivery == 0:
+        return "при получении"
+    if delivery == 0:
+        return "бесплатно"
+    return format_rub(delivery)
+
+
+def order_greeting(order: Order, settings: Settings) -> str:
+    moment = datetime.fromtimestamp(order.created_at, tz=tz(settings.timezone))
+    parts: list[str] = []
+    if order.birthday and moment.strftime("%d.%m") == order.birthday:
+        name = order.customer_name.split()[0] if order.customer_name else ""
+        address = f"{name}, " if name else ""
+        parts.append(
+            f"🎂 {address}с днём рождения! "
+            "Пусть этот год принесёт только приятные поводы для радости, "
+            "а техника радует с первого дня."
+        )
+    if moment.month == 12:
+        parts.append(
+            "✨ С наступающим Новым годом! "
+            "Пусть он будет добрым, щедрым на хорошие события и новые впечатления."
+        )
+    elif moment.month == 1 and moment.day <= 7:
+        parts.append(
+            "✨ С Новым годом! "
+            "Пусть он принесёт много радости, удачи и приятных покупок."
+        )
+    return "\n\n".join(parts)
+
+
 def _totals_table(
     subtotal: int,
     discount: int,
@@ -352,13 +385,17 @@ def _totals_table(
     total: int,
     *,
     delivery_label: str = "Доставка",
+    delivery_text: str | None = None,
 ) -> InputRichBlockTable:
+    value = delivery_text
+    if value is None:
+        value = format_rub(delivery) if delivery else "0 ₽"
     return table(
         ["Сумма", "Значение"],
         [
             ["Товары без скидки", format_rub(subtotal)],
             ["Скидка", f"−{format_rub(discount)}" if discount else format_rub(0)],
-            [delivery_label, format_rub(delivery) if delivery else "0 ₽"],
+            [delivery_label, value],
             [bold("Итого"), bold(format_rub(total))],
         ],
         ["left", "right"],
@@ -369,6 +406,7 @@ def _customer_table(customer: Customer, *, with_comment: bool = True) -> InputRi
     rows = [
         ["Имя", customer.name or "—"],
         ["Телефон", format_phone(customer.phone) if customer.phone else "—"],
+        ["День рождения", customer.birthday or "—"],
         ["Город", customer.city or "—"],
         ["Адрес", customer.address or "—"],
         ["Доставка", DELIVERY_LABELS.get(customer.delivery, customer.delivery or "—")],
@@ -861,6 +899,11 @@ _CHECKOUT_PROMPTS = {
         "Комментарий",
         "Добавьте пожелания к заказу или нажмите «Пропустить».",
     ),
+    "birthday": (
+        "День рождения",
+        "Используем дату, чтобы поздравить вас с днём рождения. "
+        "Напишите в формате ДД.ММ, например 31.12, или нажмите «Пропустить».",
+    ),
 }
 
 _CHECKOUT_STEPS = {
@@ -870,6 +913,7 @@ _CHECKOUT_STEPS = {
     "address": 4,
     "delivery": 5,
     "comment": 6,
+    "birthday": 7,
 }
 
 
@@ -888,7 +932,7 @@ def checkout_prompt(
         current = format_phone(current)
     blocks: list[Any] = [
         heading("Оформление заказа"),
-        paragraph(f"Шаг {step} из 6"),
+        paragraph(f"Шаг {step} из 7"),
         paragraph(bold(title)),
         paragraph(prompt),
     ]
@@ -899,9 +943,11 @@ def checkout_prompt(
     buttons = [[cb("Назад", "co:back"), cb("Отмена", "menu")]]
     if field == "comment":
         buttons.insert(0, [cb("Пропустить", "co:comment_skip")])
+    if field == "birthday":
+        buttons.insert(0, [cb("Пропустить", "co:birthday_skip")])
     fallback = [
         "<b>Оформление заказа</b>",
-        f"Шаг {step} из 6. {esc(title)}",
+        f"Шаг {step} из 7. {esc(title)}",
         esc(prompt),
     ]
     if current:
@@ -911,17 +957,32 @@ def checkout_prompt(
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
+def _method_price_text(method: DeliveryMethod, price: int) -> str:
+    if method == DeliveryMethod.CDEK:
+        return "при получении"
+    if price == 0:
+        return "бесплатно"
+    return format_rub(price)
+
+
 def delivery_screen(settings: Settings, customer: Customer, price: int) -> Screen:
     rows = [
-        [DELIVERY_LABELS[method.value], format_rub(price)]
+        [DELIVERY_LABELS[method.value], _method_price_text(method, price)]
         for method in DeliveryMethod
     ]
     blocks: list[Any] = [
         heading("Способ доставки"),
-        paragraph("Доставка осуществляется СДЭК."),
+        paragraph(
+            "Доставка СДЭК, Яндекс, ВБ или Озон. "
+            "Стоимость СДЭК сообщат при получении."
+        ),
+        paragraph(
+            "Для Яндекс, ВБ и Озон: первый (самый крупный) товар — по полному тарифу, "
+            "каждый следующий — половина тарифа с округлением до 100 ₽."
+        ),
         table(["Способ", "Стоимость"], rows, ["left", "right"]),
     ]
-    if settings.free_delivery_from_kopecks:
+    if settings.free_delivery_from_kopecks and price == 0:
         blocks.append(
             paragraph(
                 f"Бесплатная доставка от {format_rub(settings.free_delivery_from_kopecks)}."
@@ -933,7 +994,7 @@ def delivery_screen(settings: Settings, customer: Customer, price: int) -> Scree
         buttons.append(
             [
                 cb(
-                    f"{DELIVERY_LABELS[method.value]} — {format_rub(price)}",
+                    f"{DELIVERY_LABELS[method.value]} — {_method_price_text(method, price)}",
                     f"co:delivery:{method.value}",
                     style,
                 )
@@ -942,7 +1003,9 @@ def delivery_screen(settings: Settings, customer: Customer, price: int) -> Scree
     buttons.append([cb("Назад", "co:back")])
     fallback = ["<b>Способ доставки</b>"]
     for method in DeliveryMethod:
-        fallback.append(f"• {DELIVERY_LABELS[method.value]} — {esc(format_rub(price))}")
+        fallback.append(
+            f"• {DELIVERY_LABELS[method.value]} — {esc(_method_price_text(method, price))}"
+        )
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
@@ -967,17 +1030,23 @@ def summary_screen(
             ]
         )
     blocks.append(table(["Товар", "Кол-во", "Цена", "Сумма"], rows, ["left", "center", "right", "right"]))
+    delivery_text = _delivery_value(customer.delivery, summary.totals.delivery)
     blocks.append(
         _totals_table(
             summary.totals.subtotal,
             summary.totals.discount,
             summary.totals.delivery,
             summary.totals.total,
+            delivery_label=f"Доставка {DELIVERY_LABELS.get(customer.delivery, customer.delivery)}",
+            delivery_text=delivery_text,
         )
     )
     blocks.append(_customer_table(customer))
-    blocks.append(paragraph(f"Доставка: {DELIVERY_LABELS.get(customer.delivery, customer.delivery)}"))
-    if settings.free_delivery_from_kopecks and summary.totals.delivery == 0:
+    if (
+        customer.delivery != DeliveryMethod.CDEK.value
+        and settings.free_delivery_from_kopecks
+        and summary.totals.delivery == 0
+    ):
         blocks.append(paragraph("Доставка бесплатная."))
     buttons = [
         [cb("Подтвердить заказ", "co:confirm", "success")],
@@ -991,13 +1060,17 @@ def summary_screen(
         )
     fallback.append(f"Без скидки: {esc(format_rub(summary.totals.subtotal))}")
     fallback.append(f"Скидка: {esc(format_rub(summary.totals.discount))}")
-    fallback.append(f"Доставка: {esc(format_rub(summary.totals.delivery))}")
+    fallback.append(
+        f"Доставка: {esc(DELIVERY_LABELS.get(customer.delivery, customer.delivery))} — "
+        f"{esc(delivery_text)}"
+    )
     fallback.append(f"<b>Итого: {esc(format_rub(summary.totals.total))}</b>")
     fallback.append(f"Имя: {esc(customer.name)}")
     fallback.append(f"Телефон: {esc(format_phone(customer.phone))}")
     fallback.append(f"Город: {esc(customer.city)}")
     fallback.append(f"Адрес: {esc(customer.address)}")
-    fallback.append(f"Доставка: {esc(DELIVERY_LABELS.get(customer.delivery, customer.delivery))}")
+    if customer.birthday:
+        fallback.append(f"День рождения: {esc(customer.birthday)}")
     if customer.comment:
         fallback.append(f"Комментарий: {esc(customer.comment)}")
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
@@ -1013,6 +1086,7 @@ def edit_menu_screen(customer: Customer) -> Screen:
         [cb("Имя", "co:edit:name"), cb("Телефон", "co:edit:phone")],
         [cb("Город", "co:edit:city"), cb("Адрес", "co:edit:address")],
         [cb("Доставка", "co:edit:delivery"), cb("Комментарий", "co:edit:comment")],
+        [cb("День рождения", "co:edit:birthday")],
         [cb("Назад к заказу", "co:summary")],
     ]
     return Screen(
@@ -1058,6 +1132,12 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
         heading(f"Заказ {order.public_number}"),
         paragraph(f"Статус: {order.status_label}"),
     ]
+    greeting = order_greeting(order, settings) if kind != "cancelled" else ""
+    if greeting:
+        blocks.append(divider())
+        blocks.append(paragraph(bold("🎉 Поздравляем!")))
+        blocks.append(paragraph(greeting))
+        blocks.append(divider())
     left = minutes_left(order.reserve_expires_at)
     if kind == "awaiting_payment" and left:
         blocks.append(
@@ -1083,6 +1163,8 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
             order.discount_kopecks,
             order.delivery_kopecks,
             order.total_kopecks,
+            delivery_label=f"Доставка {order.delivery_label}",
+            delivery_text=_delivery_value(order.delivery_method, order.delivery_kopecks),
         )
     )
     buttons: list[list[Btn]] = []
@@ -1103,13 +1185,19 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
     fallback = [
         f"<b>Заказ {esc(order.public_number)}</b>",
         f"Статус: {esc(order.status_label)}",
-        f"Сумма: {esc(format_rub(order.total_kopecks))}",
-        f"Банк: {esc(settings.payment_bank or '—')}",
-        f"Получатель: {esc(settings.payment_recipient or '—')}",
-        f"Карта: {esc(settings.payment_card or '—')}",
-        f"Телефон: {esc(settings.payment_phone or '—')}",
-        "В комментарии к переводу укажите номер заказа.",
     ]
+    if greeting:
+        fallback.append(f"<b>🎉 Поздравляем!</b>\n{esc(greeting)}")
+    fallback.extend(
+        [
+            f"Сумма: {esc(format_rub(order.total_kopecks))}",
+            f"Банк: {esc(settings.payment_bank or '—')}",
+            f"Получатель: {esc(settings.payment_recipient or '—')}",
+            f"Карта: {esc(settings.payment_card or '—')}",
+            f"Телефон: {esc(settings.payment_phone or '—')}",
+            "В комментарии к переводу укажите номер заказа.",
+        ]
+    )
     if kind == "payment_failed":
         fallback.append("Оплата пока не найдена. Проверьте перевод или напишите продавцу.")
     if kind == "cancelled":
@@ -1269,6 +1357,10 @@ def order_detail_screen(
         paragraph(hint),
         paragraph(f"Создан: {fmt_dt(order.created_at, settings.timezone)}"),
     ]
+    greeting = order_greeting(order, settings)
+    if greeting and order.status != OrderStatus.CANCELLED.value:
+        blocks.append(paragraph(bold("🎉 Поздравляем!")))
+        blocks.append(paragraph(greeting))
     if order.track_number:
         blocks.append(paragraph(["Трек-номер: ", code(order.track_number)]))
     if order.status == OrderStatus.CANCELLED.value and order.cancel_reason:
@@ -1296,6 +1388,7 @@ def order_detail_screen(
             order.delivery_kopecks,
             order.total_kopecks,
             delivery_label=f"Доставка {order.delivery_label}",
+            delivery_text=_delivery_value(order.delivery_method, order.delivery_kopecks),
         )
     )
     blocks.append(divider())
@@ -1307,6 +1400,7 @@ def order_detail_screen(
                 ["Способ доставки", order.delivery_label],
                 ["Имя", order.customer_name],
                 ["Телефон", format_phone(order.phone)],
+                ["День рождения", order.birthday or "—"],
                 ["Город", order.city],
                 ["Адрес", order.address],
                 ["Комментарий", order.comment or "—"],
@@ -1337,9 +1431,12 @@ def order_detail_screen(
         esc(hint),
         f"Создан: {esc(fmt_dt(order.created_at, settings.timezone))}",
         f"Сумма: {esc(format_rub(order.total_kopecks))}",
-        f"Доставка: {esc(order.delivery_label)}",
+        f"Доставка: {esc(order.delivery_label)} — "
+        f"{esc(_delivery_value(order.delivery_method, order.delivery_kopecks))}",
         f"Адрес: {esc(order.city)}, {esc(order.address)}",
     ]
+    if greeting and order.status != OrderStatus.CANCELLED.value:
+        fallback.append(f"<b>🎉 Поздравляем!</b>\n{esc(greeting)}")
     if order.track_number:
         fallback.append(f"Трек-номер: {esc(order.track_number)}")
     if order.status == OrderStatus.CANCELLED.value and order.cancel_reason:
@@ -1377,6 +1474,8 @@ def status_notification_screen(settings: Settings, order: Order, items: list[Ord
             order.discount_kopecks,
             order.delivery_kopecks,
             order.total_kopecks,
+            delivery_label=f"Доставка {order.delivery_label}",
+            delivery_text=_delivery_value(order.delivery_method, order.delivery_kopecks),
         )
     )
     buttons: list[list[Btn]] = [[cb("Мои заказы", "orders:1")]]
@@ -1463,6 +1562,8 @@ def owner_order_screen(
             order.discount_kopecks,
             order.delivery_kopecks,
             order.total_kopecks,
+            delivery_label=f"Доставка {order.delivery_label}",
+            delivery_text=_delivery_value(order.delivery_method, order.delivery_kopecks),
         )
     )
     blocks.append(
@@ -1471,6 +1572,7 @@ def owner_order_screen(
             [
                 ["Имя", order.customer_name],
                 ["Телефон", format_phone(order.phone)],
+                ["День рождения", order.birthday or "—"],
                 ["Username", username_text(order.username)],
                 ["Telegram ID", str(order.user_id)],
                 ["Город", order.city],
@@ -1518,6 +1620,9 @@ def owner_order_screen(
         f"Телефон: {esc(format_phone(order.phone))}",
         f"Город: {esc(order.city)}",
         f"Адрес: {esc(order.address)}",
+        f"Доставка: {esc(order.delivery_label)} — "
+        f"{esc(_delivery_value(order.delivery_method, order.delivery_kopecks))}",
+        f"День рождения: {esc(order.birthday or '—')}",
         f"Комментарий: {esc(order.comment or '—')}",
     ]
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
