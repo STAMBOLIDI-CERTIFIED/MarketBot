@@ -9,6 +9,7 @@ from .models import (
     CartLine,
     Category,
     Customer,
+    DeliverySize,
     Order,
     OrderItem,
     Product,
@@ -30,6 +31,7 @@ PRODUCT_FIELDS = {
     "option_kind",
     "option_choices",
     "photo_paths",
+    "delivery_size",
     "is_active",
 }
 
@@ -152,6 +154,7 @@ class Repository:
         option_kind: str = "",
         option_choices: list[str] | None = None,
         photo_paths: list[str] | None = None,
+        delivery_size: str = DeliverySize.MEDIUM.value,
     ) -> Product:
         now = now_ts()
         cur = self.db.execute(
@@ -159,8 +162,9 @@ class Repository:
             INSERT INTO products(
                 category_id, title, description, price_kopecks, discount_percent,
                 stock, reserved, photo_file_id, colors_note, option_kind,
-                option_choices, photo_paths, is_active, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 1, ?, ?)
+                option_choices, photo_paths, delivery_size, is_active,
+                created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             RETURNING id
             """,
             (
@@ -175,6 +179,7 @@ class Repository:
                 option_kind,
                 _json_list(option_choices),
                 _json_list(photo_paths),
+                delivery_size,
                 now,
                 now,
             ),

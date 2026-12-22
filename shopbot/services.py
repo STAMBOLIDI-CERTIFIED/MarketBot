@@ -10,9 +10,11 @@ from .models import (
     ALLOWED_TRANSITIONS,
     CANCELLABLE_AFTER_CONFIRM,
     CANCELLABLE_BEFORE_CONFIRM,
+    DELIVERY_SIZE_ORDER,
     CartView,
     Customer,
     DeliveryMethod,
+    DeliverySize,
     Order,
     OrderItem,
     OrderStatus,
@@ -64,13 +66,26 @@ class ShopService:
             issues=issues,
         )
 
-    def delivery_price(self, method: str, goods_total: int) -> int:
+    def delivery_size(self, cart: CartView) -> str:
+        sizes = [
+            line.product.delivery_size
+            if line.product.delivery_size in DELIVERY_SIZE_ORDER
+            else DeliverySize.MEDIUM.value
+            for line in cart.lines
+        ]
+        return max(
+            sizes,
+            key=DELIVERY_SIZE_ORDER.__getitem__,
+            default=DeliverySize.MEDIUM.value,
+        )
+
+    def delivery_price(self, method: str, cart: CartView) -> int:
         try:
             validate_delivery(method)
             return delivery_cost(
-                method,
-                goods_total,
-                self.settings.delivery_prices,
+                self.delivery_size(cart),
+                cart.goods_total,
+                self.settings.delivery_size_prices,
                 self.settings.free_delivery_from_kopecks,
             )
         except ValueError as exc:
@@ -80,7 +95,7 @@ class ShopService:
         cart = self.get_cart(user_id)
         if cart.is_empty:
             raise CartError("Корзина пуста.")
-        delivery = self.delivery_price(delivery_method, cart.goods_total)
+        delivery = self.delivery_price(delivery_method, cart)
         return Summary(
             cart=cart,
             totals=Totals(
@@ -125,7 +140,7 @@ class ShopService:
                     "consent",
                     "Нужно согласие на обработку персональных данных.",
                 )
-            delivery = self.delivery_price(normalized["delivery"], cart.goods_total)
+            delivery = self.delivery_price(normalized["delivery"], cart)
             totals = Totals(
                 subtotal=cart.subtotal,
                 discount=cart.discount,

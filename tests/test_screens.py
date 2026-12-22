@@ -52,7 +52,7 @@ def test_all_screens_serialize(shop, make_order):
         "checkout_phone": ui.checkout_prompt(
             "phone", customer, cart.count, error="Неверный номер"
         ),
-        "delivery": ui.delivery_screen(settings, customer, cart.goods_total),
+        "delivery": ui.delivery_screen(settings, customer, summary.totals.delivery),
         "edit_menu": ui.edit_menu_screen(customer),
         "summary": ui.summary_screen(settings, summary, customer),
         "payment": ui.payment_screen(settings, order),
@@ -78,6 +78,7 @@ def test_all_screens_serialize(shop, make_order):
         ),
         "admin_edit": ui.admin_edit_prompt("title", product),
         "admin_edit_category": ui.admin_edit_category_screen(product, categories),
+        "admin_edit_delivery_size": ui.admin_edit_delivery_size_screen(product),
         "admin_orders": ui.admin_orders_screen(
             [order],
             "all",
@@ -105,6 +106,21 @@ def test_all_screens_serialize(shop, make_order):
                 for button in row:
                     data = button.callback_data
                     assert data is None or len(data.encode("utf-8")) <= 64, (name, data)
+
+
+def test_delivery_screen_offers_only_cdek(shop):
+    _repo, _service, settings, _db = shop
+    customer = Customer.from_dict({"delivery": "cdek"})
+    screen = ui.delivery_screen(settings, customer, 50_000)
+    callbacks = [
+        button.callback_data
+        for row in screen.buttons
+        for button in row
+    ]
+    assert callbacks == ["co:delivery:cdek", "co:back"]
+    assert "СДЭК" in screen.plain_text()
+    assert "Почта" not in screen.plain_text()
+    assert "Курьер" not in screen.plain_text()
 
 
 def test_catalog_products_use_two_column_cards(shop):

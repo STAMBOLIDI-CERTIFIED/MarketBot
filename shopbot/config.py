@@ -43,9 +43,9 @@ class Settings:
     timezone: str = "Europe/Samara"
     log_level: str = "INFO"
     reserve_minutes: int = 30
-    delivery_cdek_kopecks: int = 40_000
-    delivery_post_kopecks: int = 30_000
-    delivery_courier_kopecks: int = 50_000
+    delivery_cdek_small_kopecks: int = 30_000
+    delivery_cdek_medium_kopecks: int = 50_000
+    delivery_cdek_large_kopecks: int = 100_000
     free_delivery_from_kopecks: int = 0
     payment_bank: str = ""
     payment_recipient: str = ""
@@ -62,7 +62,7 @@ class Settings:
     seed_demo: bool = True
     expiry_check_seconds: int = 30
 
-    delivery_prices: dict[str, int] = field(default_factory=dict)
+    delivery_size_prices: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def load(cls, env_file: str | Path = ".env") -> "Settings":
@@ -83,9 +83,15 @@ class Settings:
             timezone=(env.get("TIMEZONE") or "Europe/Samara").strip(),
             log_level=(env.get("LOG_LEVEL") or "INFO").strip().upper(),
             reserve_minutes=max(1, _env_int(env, "RESERVE_MINUTES", 30)),
-            delivery_cdek_kopecks=max(0, _env_int(env, "DELIVERY_CDEK_KOPECKS", 40_000)),
-            delivery_post_kopecks=max(0, _env_int(env, "DELIVERY_POST_KOPECKS", 30_000)),
-            delivery_courier_kopecks=max(0, _env_int(env, "DELIVERY_COURIER_KOPECKS", 50_000)),
+            delivery_cdek_small_kopecks=max(
+                0, _env_int(env, "DELIVERY_CDEK_SMALL_KOPECKS", 30_000)
+            ),
+            delivery_cdek_medium_kopecks=max(
+                0, _env_int(env, "DELIVERY_CDEK_MEDIUM_KOPECKS", 50_000)
+            ),
+            delivery_cdek_large_kopecks=max(
+                0, _env_int(env, "DELIVERY_CDEK_LARGE_KOPECKS", 100_000)
+            ),
             free_delivery_from_kopecks=max(0, _env_int(env, "FREE_DELIVERY_FROM_KOPECKS", 0)),
             payment_bank=(env.get("PAYMENT_BANK") or "").strip(),
             payment_recipient=(env.get("PAYMENT_RECIPIENT") or "").strip(),
@@ -102,10 +108,10 @@ class Settings:
             seed_demo=_env_bool(env, "SEED_DEMO", True),
             expiry_check_seconds=max(5, _env_int(env, "EXPIRY_CHECK_SECONDS", 30)),
         )
-        settings.delivery_prices = {
-            "cdek": settings.delivery_cdek_kopecks,
-            "post": settings.delivery_post_kopecks,
-            "courier": settings.delivery_courier_kopecks,
+        settings.delivery_size_prices = {
+            "small": settings.delivery_cdek_small_kopecks,
+            "medium": settings.delivery_cdek_medium_kopecks,
+            "large": settings.delivery_cdek_large_kopecks,
         }
         return settings
 

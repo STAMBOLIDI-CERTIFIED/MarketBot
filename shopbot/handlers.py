@@ -18,6 +18,7 @@ from .errors import CartError, OrderError, ShopError, StockError, ValidationErro
 from .models import (
     Customer,
     DeliveryMethod,
+    DeliverySize,
     Order,
     OrderStatus,
     Product,
@@ -77,6 +78,7 @@ EDIT_FIELD_DB = {
     "stock": "stock",
     "photo": "photo_file_id",
     "category": "category_id",
+    "delivery_size": "delivery_size",
 }
 
 KNOWN_STATUSES = {status.value for status in OrderStatus}
@@ -742,7 +744,8 @@ class BotHandlers:
             await self._show_cart(ctx, error="Корзина пуста.", new=True)
             return
         customer = Customer.from_dict(data.get("customer"))
-        screen = ui.delivery_screen(self.settings, customer, cart.goods_total)
+        price = self.service.delivery_price(DeliveryMethod.CDEK.value, cart)
+        screen = ui.delivery_screen(self.settings, customer, price)
         if new:
             await self._respond_new(ctx, screen, State.CHECKOUT_DELIVERY.value, data)
         else:
@@ -1404,6 +1407,14 @@ class BotHandlers:
             self.repo.update_product(product_id, category_id=category_id)
             await self._show_admin_product(ctx, product_id)
             return
+        if len(parts) == 4 and parts[1] == "setdelivery":
+            product_id = _int(parts[2])
+            size = parts[3]
+            if size not in {item.value for item in DeliverySize}:
+                raise CallbackAlert("Неизвестный размер доставки.")
+            self.repo.update_product(product_id, delivery_size=size)
+            await self._show_admin_product(ctx, product_id)
+            return
         if len(parts) == 3 and parts[1] == "toggle":
             product_id = _int(parts[2])
             product = self.repo.get_product(product_id)
@@ -1536,6 +1547,14 @@ class BotHandlers:
                 session_data,
             )
             return
+        if field == "delivery_size":
+            await self._respond(
+                ctx,
+                ui.admin_edit_delivery_size_screen(product),
+                State.ADMIN_PRODUCT.value,
+                session_data,
+            )
+            return
         await self._respond(
             ctx,
             ui.admin_edit_prompt(field, product),
@@ -1660,6 +1679,14 @@ class BotHandlers:
             await self._respond_new(
                 ctx,
                 ui.admin_edit_category_screen(product, self.repo.categories()),
+                State.ADMIN_PRODUCT.value,
+                data,
+            )
+            return
+        if field == "delivery_size":
+            await self._respond_new(
+                ctx,
+                ui.admin_edit_delivery_size_screen(product),
                 State.ADMIN_PRODUCT.value,
                 data,
             )

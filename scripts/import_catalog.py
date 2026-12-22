@@ -15,6 +15,7 @@ from openpyxl import load_workbook
 
 from shopbot.config import Settings
 from shopbot.db import Database
+from shopbot.models import DeliverySize
 from shopbot.photos import PROJECT_ROOT
 from shopbot.repository import Repository
 from shopbot.utils import now_ts
@@ -58,6 +59,25 @@ CATEGORIES: dict[int, str] = {
 }
 
 STOCK = 10
+
+
+def delivery_size_for(category: str, title: str) -> str:
+    if category == "Пылесосы":
+        return DeliverySize.LARGE.value
+    if category in {
+        "Аксессуары",
+        "Защитные стёкла",
+        "Чехлы",
+        "Зарядные устройства",
+        "Умные часы",
+    }:
+        return DeliverySize.SMALL.value
+    if category == "Наушники":
+        lowered = title.lower()
+        if "max" in lowered or "полноразмер" in lowered:
+            return DeliverySize.MEDIUM.value
+        return DeliverySize.SMALL.value
+    return DeliverySize.MEDIUM.value
 
 
 def normalize_title(value: object) -> str:
@@ -161,6 +181,9 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
                     "option_kind": option_kind,
                     "option_choices": option_choices,
                     "photo_paths": photos[row_number],
+                    "delivery_size": delivery_size_for(
+                        CATEGORIES[row_number], title
+                    ),
                     "is_active": 1,
                 }
                 existing = database.fetchone(

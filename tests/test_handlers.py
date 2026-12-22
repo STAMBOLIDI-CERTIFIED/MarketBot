@@ -228,6 +228,27 @@ def test_channel_dm_uses_topic_user_and_continues_checkout(shop):
     asyncio.run(run())
 
 
+def test_admin_can_change_product_delivery_size(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+    owner = owner_ctx(999)
+
+    async def run():
+        owner.message_id = renderer.message_id
+        await handlers._route(owner, f"admin:edit:{product.id}:delivery_size")
+        assert renderer.edited
+        assert "Размер для доставки" in renderer.edited[-1][2].plain_text()
+
+        owner.message_id = renderer.message_id
+        await handlers._route(owner, f"admin:setdelivery:{product.id}:large")
+        assert repo.get_product(product.id).delivery_size == "large"
+
+    asyncio.run(run())
+
+
 def test_catalog_callback_opens_catalog(shop):
     repo, service, settings, _db = shop
     settings.owner_id = 999

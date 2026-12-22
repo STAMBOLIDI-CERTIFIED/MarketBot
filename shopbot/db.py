@@ -23,6 +23,7 @@ MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("option_kind", "TEXT NOT NULL DEFAULT ''"),
         ("option_choices", "TEXT NOT NULL DEFAULT '[]'"),
         ("photo_paths", "TEXT NOT NULL DEFAULT '[]'"),
+        ("delivery_size", "TEXT NOT NULL DEFAULT ''"),
     ),
     "cart_items": (
         ("selected_option", "TEXT NOT NULL DEFAULT ''"),
@@ -120,10 +121,12 @@ class Database:
                 with self.transaction():
                     self.conn.execute(schema)
                     self._migrate_columns()
+                    self._backfill_delivery_sizes()
             else:
                 self.conn.executescript(schema)
                 with self.transaction():
                     self._migrate_columns()
+                    self._backfill_delivery_sizes()
 
     def _migrate_columns(self) -> None:
         for table, columns in MIGRATION_COLUMNS.items():
@@ -142,6 +145,35 @@ class Database:
                     self.conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
                     )
+
+    def _backfill_delivery_sizes(self) -> None:
+        self.conn.execute(
+            """
+            UPDATE products
+            SET delivery_size = CASE
+                WHEN category_id IN (
+                    SELECT id FROM categories WHERE title = 'Пылесосы'
+                ) THEN 'large'
+                WHEN category_id IN (
+                    SELECT id FROM categories
+                    WHERE title IN (
+                        'Аксессуары', 'Защитные стёкла', 'Чехлы',
+                        'Зарядные устройства', 'Умные часы'
+                    )
+                ) THEN 'small'
+                WHEN category_id IN (
+                    SELECT id FROM categories WHERE title = 'Наушники'
+                ) AND (
+                    LOWER(title) LIKE '%max%' OR LOWER(title) LIKE '%полноразмер%'
+                ) THEN 'medium'
+                WHEN category_id IN (
+                    SELECT id FROM categories WHERE title = 'Наушники'
+                ) THEN 'small'
+                ELSE 'medium'
+            END
+            WHERE delivery_size = ''
+            """
+        )
 
     @contextmanager
     def transaction(self) -> Iterator[Any]:

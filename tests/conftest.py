@@ -24,9 +24,9 @@ def shop():
     repo = Repository(db)
     assert repo.seed_demo() == 3
     settings = Settings(
-        delivery_cdek_kopecks=40_000,
-        delivery_post_kopecks=30_000,
-        delivery_courier_kopecks=50_000,
+        delivery_cdek_small_kopecks=30_000,
+        delivery_cdek_medium_kopecks=50_000,
+        delivery_cdek_large_kopecks=100_000,
         free_delivery_from_kopecks=0,
         reserve_minutes=30,
         consent_version="1",
@@ -37,10 +37,10 @@ def shop():
         payment_phone="+7 900 000-00-00",
         privacy_url="https://example.com/privacy",
     )
-    settings.delivery_prices = {
-        "cdek": settings.delivery_cdek_kopecks,
-        "post": settings.delivery_post_kopecks,
-        "courier": settings.delivery_courier_kopecks,
+    settings.delivery_size_prices = {
+        "small": settings.delivery_cdek_small_kopecks,
+        "medium": settings.delivery_cdek_medium_kopecks,
+        "large": settings.delivery_cdek_large_kopecks,
     }
     service = ShopService(repo, settings)
     yield repo, service, settings, db

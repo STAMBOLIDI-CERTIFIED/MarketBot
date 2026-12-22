@@ -87,14 +87,30 @@ CANCELLABLE_AFTER_CONFIRM = {
 
 class DeliveryMethod(str, Enum):
     CDEK = "cdek"
-    POST = "post"
-    COURIER = "courier"
+
+
+class DeliverySize(str, Enum):
+    SMALL = "small"
+    MEDIUM = "medium"
+    LARGE = "large"
 
 
 DELIVERY_LABELS: dict[str, str] = {
     DeliveryMethod.CDEK.value: "СДЭК",
-    DeliveryMethod.POST.value: "Почта России",
-    DeliveryMethod.COURIER.value: "Курьер",
+    "post": "Почта России",
+    "courier": "Курьер",
+}
+
+DELIVERY_SIZE_LABELS: dict[str, str] = {
+    DeliverySize.SMALL.value: "Мелкий товар",
+    DeliverySize.MEDIUM.value: "Средний товар",
+    DeliverySize.LARGE.value: "Крупный товар",
+}
+
+DELIVERY_SIZE_ORDER: dict[str, int] = {
+    DeliverySize.SMALL.value: 1,
+    DeliverySize.MEDIUM.value: 2,
+    DeliverySize.LARGE.value: 3,
 }
 
 
@@ -163,6 +179,7 @@ class Product:
     option_kind: str = ""
     option_choices: list[str] = field(default_factory=list)
     photo_paths: list[str] = field(default_factory=list)
+    delivery_size: str = DeliverySize.MEDIUM.value
 
     @property
     def available(self) -> int:
@@ -205,6 +222,11 @@ class Product:
             ),
             photo_paths=(
                 _json_string_list(row["photo_paths"]) if "photo_paths" in keys else []
+            ),
+            delivery_size=(
+                row["delivery_size"]
+                if "delivery_size" in keys and row["delivery_size"]
+                else DeliverySize.MEDIUM.value
             ),
         )
 

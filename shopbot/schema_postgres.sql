@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS products (
     option_kind TEXT NOT NULL DEFAULT '',
     option_choices TEXT NOT NULL DEFAULT '[]',
     photo_paths TEXT NOT NULL DEFAULT '[]',
+    delivery_size TEXT NOT NULL DEFAULT 'medium',
     is_active SMALLINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL

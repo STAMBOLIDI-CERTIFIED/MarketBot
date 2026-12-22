@@ -59,13 +59,13 @@ def parse_rub_to_kopecks(raw: str) -> int:
 
 
 def delivery_cost(
-    method: str,
+    size: str,
     goods_total_kopecks: int,
     prices: dict[str, int],
     free_from_kopecks: int = 0,
 ) -> int:
     if free_from_kopecks > 0 and goods_total_kopecks >= free_from_kopecks:
         return 0
-    if method not in prices:
-        raise MoneyError("unknown delivery method")
-    return prices[method]
+    if size not in prices:
+        raise MoneyError("unknown delivery size")
+    return prices[size]

@@ -47,3 +47,15 @@ def test_database_url_loads_from_env(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", " postgresql://user@localhost:5432/shop ")
     settings = Settings.load(env_file=tmp_path / "missing.env")
     assert settings.database_url == "postgresql://user@localhost:5432/shop"
+
+
+def test_delivery_size_prices_load_defaults(monkeypatch, tmp_path):
+    monkeypatch.delenv("DELIVERY_CDEK_SMALL_KOPECKS", raising=False)
+    monkeypatch.delenv("DELIVERY_CDEK_MEDIUM_KOPECKS", raising=False)
+    monkeypatch.delenv("DELIVERY_CDEK_LARGE_KOPECKS", raising=False)
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.delivery_size_prices == {
+        "small": 30_000,
+        "medium": 50_000,
+        "large": 100_000,
+    }

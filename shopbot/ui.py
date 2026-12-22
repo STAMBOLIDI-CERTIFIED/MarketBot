@@ -39,7 +39,9 @@ from .models import (
     Category,
     Customer,
     DELIVERY_LABELS,
+    DELIVERY_SIZE_LABELS,
     DeliveryMethod,
+    DeliverySize,
     Order,
     OrderItem,
     OrderStatus,
@@ -850,16 +852,14 @@ def checkout_prompt(
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
-def delivery_screen(settings: Settings, customer: Customer, goods_total: int) -> Screen:
-    rows = []
-    for method in DeliveryMethod:
-        price = settings.delivery_prices.get(method.value, 0)
-        if settings.free_delivery_from_kopecks and goods_total >= settings.free_delivery_from_kopecks:
-            price = 0
-        rows.append([DELIVERY_LABELS[method.value], format_rub(price)])
+def delivery_screen(settings: Settings, customer: Customer, price: int) -> Screen:
+    rows = [
+        [DELIVERY_LABELS[method.value], format_rub(price)]
+        for method in DeliveryMethod
+    ]
     blocks: list[Any] = [
         heading("Способ доставки"),
-        paragraph("Выберите, как получить заказ."),
+        paragraph("Доставка осуществляется СДЭК."),
         table(["Способ", "Стоимость"], rows, ["left", "right"]),
     ]
     if settings.free_delivery_from_kopecks:
@@ -870,9 +870,6 @@ def delivery_screen(settings: Settings, customer: Customer, goods_total: int) ->
         )
     buttons: list[list[Btn]] = []
     for method in DeliveryMethod:
-        price = settings.delivery_prices.get(method.value, 0)
-        if settings.free_delivery_from_kopecks and goods_total >= settings.free_delivery_from_kopecks:
-            price = 0
         style = "primary" if customer.delivery == method.value else None
         buttons.append(
             [
@@ -886,7 +883,6 @@ def delivery_screen(settings: Settings, customer: Customer, goods_total: int) ->
     buttons.append([cb("Назад", "co:back")])
     fallback = ["<b>Способ доставки</b>"]
     for method in DeliveryMethod:
-        price = settings.delivery_prices.get(method.value, 0)
         fallback.append(f"• {DELIVERY_LABELS[method.value]} — {esc(format_rub(price))}")
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
@@ -1473,9 +1469,13 @@ def admin_products_screen(
 
 
 def admin_product_screen(product: Product) -> Screen:
+    size_label = DELIVERY_SIZE_LABELS.get(
+        product.delivery_size, DELIVERY_SIZE_LABELS[DeliverySize.MEDIUM.value]
+    )
     blocks = [
         heading(product.title),
         paragraph(f"Категория: {product.category_title}"),
+        paragraph(f"Размер для доставки: {size_label}"),
         paragraph(f"Цена без скидки: {format_rub(product.price_kopecks)}"),
         paragraph(f"Скидка: {product.discount_percent}%"),
         paragraph(f"Цена со скидкой: {format_rub(product.unit_price)}"),
@@ -1489,6 +1489,7 @@ def admin_product_screen(product: Product) -> Screen:
         [cb("Название", f"admin:edit:{product.id}:title"), cb("Описание", f"admin:edit:{product.id}:description")],
         [cb("Цена", f"admin:edit:{product.id}:price"), cb("Скидка", f"admin:edit:{product.id}:discount")],
         [cb("Остаток", f"admin:edit:{product.id}:stock"), cb("Категория", f"admin:edit:{product.id}:category")],
+        [cb("Размер доставки", f"admin:edit:{product.id}:delivery_size")],
         [cb("Фото", f"admin:edit:{product.id}:photo")],
         [cb("Скрыть" if product.is_active else "Показать", f"admin:toggle:{product.id}", "danger" if product.is_active else "success")],
         [cb("К товарам", "admin:products:1")],
@@ -1723,6 +1724,27 @@ def admin_edit_category_screen(product: Product, categories: list[Category]) -> 
         blocks=blocks,
         buttons=buttons,
         fallback=f"<b>Категория</b>\nСейчас: {esc(product.category_title or '—')}",
+    )
+
+
+def admin_edit_delivery_size_screen(product: Product) -> Screen:
+    current = DELIVERY_SIZE_LABELS.get(
+        product.delivery_size, DELIVERY_SIZE_LABELS[DeliverySize.MEDIUM.value]
+    )
+    blocks: list[Any] = [
+        heading("Размер для доставки"),
+        paragraph(f"Сейчас: {current}"),
+        paragraph("Выберите размер товара для расчёта доставки СДЭК."),
+    ]
+    buttons: list[list[Btn]] = [
+        [cb(DELIVERY_SIZE_LABELS[size.value], f"admin:setdelivery:{product.id}:{size.value}")]
+        for size in DeliverySize
+    ]
+    buttons.append([cb("Назад", f"admin:product:{product.id}")])
+    return Screen(
+        blocks=blocks,
+        buttons=buttons,
+        fallback=f"<b>Размер для доставки</b>\nСейчас: {esc(current)}",
     )
 
 

@@ -22,10 +22,41 @@ def test_create_order_reserves_stock_and_clears_cart(shop, make_order):
     assert created is True
     assert order.status == OrderStatus.AWAITING_PAYMENT.value
     assert order.public_number
-    assert order.total_kopecks == product.unit_price + 40_000
+    assert order.total_kopecks == product.unit_price + 50_000
     assert repo.get_product(product.id).reserved == 1
     assert service.get_cart(1).is_empty
     assert order.consent_version == settings.consent_version
+
+
+def test_delivery_price_uses_largest_item_size(shop):
+    repo, service, _settings, _db = shop
+    category = repo.categories()[0]
+
+    def add(title: str, size: str):
+        return repo.create_product(
+            category_id=category.id,
+            title=title,
+            description="",
+            price_kopecks=10_000,
+            discount_percent=0,
+            stock=5,
+            photo_file_id=None,
+            delivery_size=size,
+        )
+
+    small = add("Мелкий товар", "small")
+    medium = add("Средний товар", "medium")
+    large = add("Крупный товар", "large")
+
+    repo.add_to_cart(1, small.id, 1)
+    assert service.delivery_price("cdek", service.get_cart(1)) == 30_000
+
+    repo.add_to_cart(1, medium.id, 1)
+    assert service.delivery_price("cdek", service.get_cart(1)) == 50_000
+
+    repo.add_to_cart(1, large.id, 1)
+    assert service.delivery_price("cdek", service.get_cart(1)) == 100_000
+    assert service.summary(1, "cdek").totals.delivery == 100_000
 
 
 def test_create_order_is_idempotent(shop, make_order):

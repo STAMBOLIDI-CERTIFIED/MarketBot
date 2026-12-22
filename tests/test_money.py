@@ -65,9 +65,11 @@ def test_parse_rub_to_kopecks_rejects(raw):
 
 
 def test_delivery_cost():
-    prices = {"cdek": 40000, "post": 30000}
-    assert delivery_cost("cdek", 10_000, prices) == 40000
-    assert delivery_cost("cdek", 50_000, prices, free_from_kopecks=50_000) == 0
-    assert delivery_cost("cdek", 49_999, prices, free_from_kopecks=50_000) == 40000
+    prices = {"small": 30_000, "medium": 50_000, "large": 100_000}
+    assert delivery_cost("small", 10_000, prices) == 30_000
+    assert delivery_cost("medium", 10_000, prices) == 50_000
+    assert delivery_cost("large", 10_000, prices) == 100_000
+    assert delivery_cost("large", 50_000, prices, free_from_kopecks=50_000) == 0
+    assert delivery_cost("large", 49_999, prices, free_from_kopecks=50_000) == 100_000
     with pytest.raises(MoneyError):
-        delivery_cost("courier", 10_000, prices)
+        delivery_cost("unknown", 10_000, prices)
