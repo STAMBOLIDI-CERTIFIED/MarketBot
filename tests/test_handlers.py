@@ -20,6 +20,7 @@ class FakeRenderer:
         self.message_id = 100
         self.sent: list[tuple[int, int | None, ui.Screen]] = []
         self.edited: list[tuple[int, int, ui.Screen]] = []
+        self.deleted: list[tuple[int, int]] = []
         self.owner_notices: list[ui.Screen] = []
         self.buyer_notices: list[tuple[object, ui.Screen]] = []
 
@@ -30,6 +31,10 @@ class FakeRenderer:
 
     async def edit_screen(self, chat_id, message_id, screen):
         self.edited.append((chat_id, message_id, screen))
+        return True
+
+    async def delete_message(self, chat_id, message_id):
+        self.deleted.append((chat_id, message_id))
         return True
 
     async def notify_owner(self, screen):
@@ -69,6 +74,66 @@ def owner_ctx(owner_id: int) -> Ctx:
         is_dm=False,
         message_id=None,
     )
+
+
+def test_new_bot_message_deletes_previous_screen(shop):
+    repo, service, settings, _db = shop
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    ctx = buyer_ctx()
+
+    async def run():
+        await handlers._route(ctx, "catalog")
+        first_id = repo.get_session(ctx.user_id).message_id
+        await handlers._show_menu(ctx)
+        second_id = repo.get_session(ctx.user_id).message_id
+
+        assert first_id != second_id
+        assert renderer.deleted == [(ctx.chat_id, first_id)]
+
+    asyncio.run(run())
+
+
+def test_add_to_cart_edits_product_screen(shop):
+    repo, service, settings, _db = shop
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+    ctx = buyer_ctx()
+
+    async def run():
+        ctx.message_id = 55
+        await handlers._route(ctx, f"add:{product.id}")
+
+        assert renderer.edited
+        assert renderer.edited[-1][:2] == (ctx.chat_id, 55)
+        assert not renderer.sent
+
+    asyncio.run(run())
+
+
+def test_text_input_replaces_previous_bot_message(shop):
+    repo, service, settings, _db = shop
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+    ctx = buyer_ctx()
+
+    async def run():
+        await handlers._route(ctx, f"add:{product.id}")
+        first_id = repo.get_session(ctx.user_id).message_id
+
+        ctx.message_id = first_id
+        await handlers._route(ctx, "checkout")
+        await handlers._route(ctx, "consent:yes")
+
+        ctx.message_id = None
+        await handlers._on_text(ctx, "Иван Петров")
+
+        assert renderer.deleted == [(ctx.chat_id, first_id)]
+        assert repo.get_session(ctx.user_id).message_id == renderer.message_id
+
+    asyncio.run(run())
 
 
 def test_buyer_checkout_and_owner_fulfillment(shop):
@@ -120,10 +185,17 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
         order = service.user_orders(ctx.user_id)[0]
         assert order.status == OrderStatus.AWAITING_PAYMENT.value
         assert service.get_cart(ctx.user_id).is_empty
+        owner_message_id = service.get_order_view(order.id)[0].owner_message_id
+        assert owner_message_id is not None
 
         ctx.message_id = renderer.message_id
         await handlers._route(ctx, f"pay:{order.id}")
         assert service.get_order_view(order.id)[0].status == OrderStatus.AWAITING_CONFIRMATION.value
+        assert len(renderer.owner_notices) == 1
+        assert any(
+            chat_id == 999 and message_id == owner_message_id
+            for chat_id, message_id, _screen in renderer.edited
+        )
 
         await handlers._route(ctx, "orders:1")
         assert handlers._state(ctx) == "orders"
@@ -135,7 +207,10 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
         owner = owner_ctx(999)
         await handlers._route(owner, f"owner:confirm:{order.id}")
         assert service.get_order_view(order.id)[0].status == OrderStatus.CONFIRMED.value
-        assert renderer.buyer_notices
+        assert any(
+            chat_id == ctx.chat_id and "Ваш заказ подтверждён" in screen.plain_text()
+            for chat_id, _message_id, screen in renderer.edited
+        )
 
         await handlers._route(owner, f"owner:assembling:{order.id}")
         assert service.get_order_view(order.id)[0].status == OrderStatus.ASSEMBLING.value

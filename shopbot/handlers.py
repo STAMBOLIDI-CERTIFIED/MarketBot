@@ -214,6 +214,16 @@ class BotHandlers:
 
     # ---------- rendering ----------
 
+    def _tracked_message_id(self, ctx: Ctx) -> int | None:
+        existing = self._session(ctx)
+        if (
+            existing is not None
+            and existing.chat_id == ctx.chat_id
+            and existing.topic_id == ctx.topic_id
+        ):
+            return existing.message_id
+        return None
+
     async def _respond(
         self,
         ctx: Ctx,
@@ -221,11 +231,17 @@ class BotHandlers:
         state: str,
         data: dict[str, Any],
     ) -> int | None:
+        tracked = self._tracked_message_id(ctx)
         if ctx.message_id is not None:
             if await self.renderer.edit_screen(ctx.chat_id, ctx.message_id, screen):
                 self._save(ctx, state, data, ctx.message_id)
+                if tracked is not None and tracked != ctx.message_id:
+                    await self.renderer.delete_message(ctx.chat_id, tracked)
                 return ctx.message_id
-        return await self._respond_new(ctx, screen, state, data)
+            old_ids = {message_id for message_id in (ctx.message_id, tracked) if message_id}
+        else:
+            old_ids = {tracked} if tracked is not None else set()
+        return await self._send_replacement(ctx, screen, state, data, old_ids)
 
     async def _respond_new(
         self,
@@ -234,9 +250,29 @@ class BotHandlers:
         state: str,
         data: dict[str, Any],
     ) -> int | None:
+        tracked = self._tracked_message_id(ctx)
+        old_ids = {
+            message_id for message_id in (ctx.message_id, tracked) if message_id
+        }
+        return await self._send_replacement(ctx, screen, state, data, old_ids)
+
+    async def _send_replacement(
+        self,
+        ctx: Ctx,
+        screen: ui.Screen,
+        state: str,
+        data: dict[str, Any],
+        old_ids: set[int],
+    ) -> int | None:
         message = await self.renderer.send_screen(ctx.chat_id, ctx.topic_id, screen)
         message_id = message.message_id if message else None
+        if message_id is None:
+            self._save(ctx, state, data)
+            return None
         self._save(ctx, state, data, message_id)
+        old_ids.discard(message_id)
+        for old_id in old_ids:
+            await self.renderer.delete_message(ctx.chat_id, old_id)
         return message_id
 
     def _menu(self, ctx: Ctx, note: str | None = None) -> ui.Screen:
@@ -635,7 +671,7 @@ class BotHandlers:
         photos.pop(str(product_id), None)
         session_data["product_photos"] = photos
         cart = self.service.get_cart(ctx.user_id)
-        await self._respond_new(
+        await self._respond(
             ctx,
             ui.cart_screen(cart, cart.count, note="Товар добавлен в корзину."),
             State.CART.value,
@@ -1196,35 +1232,69 @@ class BotHandlers:
 
     # ---------- owner notifications ----------
 
-    async def _notify_owner_new_order(self, order: Order) -> None:
+    async def _notify_owner_order(self, order: Order) -> None:
         items = self.repo.get_order_items(order.id)
         screen = ui.owner_order_screen(self.settings, order, items)
+        if (
+            self.settings.owner_id
+            and order.owner_message_id
+            and await self.renderer.edit_screen(
+                self.settings.owner_id,
+                order.owner_message_id,
+                screen,
+            )
+        ):
+            return
         message = await self.renderer.notify_owner(screen)
         if message is not None:
             self.repo.set_owner_message_id(order.id, message.message_id)
+
+    async def _notify_owner_new_order(self, order: Order) -> None:
+        await self._notify_owner_order(order)
 
     async def _notify_owner_payment(self, order: Order) -> None:
-        items = self.repo.get_order_items(order.id)
-        screen = ui.owner_order_screen(self.settings, order, items)
-        message = await self.renderer.notify_owner(screen)
-        if message is not None:
-            self.repo.set_owner_message_id(order.id, message.message_id)
+        await self._notify_owner_order(order)
 
     async def _notify_owner_receipt(self, order: Order) -> None:
-        items = self.repo.get_order_items(order.id)
-        screen = ui.owner_order_screen(self.settings, order, items)
-        await self.renderer.notify_owner(screen)
+        await self._notify_owner_order(order)
+
+    async def _update_buyer_order_message(self, order: Order, screen: ui.Screen) -> bool:
+        session = self.repo.get_session(order.user_id)
+        if (
+            session is None
+            or session.message_id is None
+            or session.chat_id != order.chat_id
+            or session.topic_id != order.topic_id
+        ):
+            return False
+        if session.state not in {
+            State.ORDER.value,
+            State.AWAITING_PAYMENT.value,
+        }:
+            return False
+        try:
+            session_order_id = int(session.data.get("order_id") or 0)
+        except (TypeError, ValueError):
+            return False
+        if session_order_id != order.id:
+            return False
+        if await self.renderer.edit_screen(order.chat_id, session.message_id, screen):
+            self.repo.set_user_message_id(order.id, session.message_id)
+            return True
+        return False
 
     async def _notify_buyer_status(self, order: Order) -> None:
         items = self.repo.get_order_items(order.id)
         screen = ui.status_notification_screen(self.settings, order, items)
+        if await self._update_buyer_order_message(order, screen):
+            return
         await self.renderer.notify_order(order, screen)
 
     async def _notify_buyer_payment_failed(self, order: Order) -> None:
-        await self.renderer.notify_order(
-            order,
-            ui.payment_screen(self.settings, order, kind="payment_failed"),
-        )
+        screen = ui.payment_screen(self.settings, order, kind="payment_failed")
+        if await self._update_buyer_order_message(order, screen):
+            return
+        await self.renderer.notify_order(order, screen)
 
     # ---------- owner actions ----------
 

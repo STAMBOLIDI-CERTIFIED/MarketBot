@@ -175,6 +175,20 @@ class Renderer:
             logger.exception("failed to edit plain message")
         return False
 
+    async def delete_message(self, chat_id: int, message_id: int) -> bool:
+        try:
+            await self.bot.delete_message(chat_id=chat_id, message_id=message_id)
+            return True
+        except TelegramBadRequest as exc:
+            logger.debug("delete message failed: %s", exc.message)
+            return False
+        except TelegramForbiddenError:
+            logger.warning("bot cannot delete message in chat %s", chat_id)
+            return False
+        except Exception:
+            logger.exception("failed to delete message")
+            return False
+
     async def notify_owner(self, screen: Screen) -> Message | None:
         if not self.settings.owner_id:
             return None
