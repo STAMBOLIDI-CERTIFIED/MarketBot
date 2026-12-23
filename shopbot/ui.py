@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -1527,6 +1527,7 @@ def owner_order_screen(
     items: list[OrderItem],
     *,
     admin: bool = False,
+    back_data: str | None = None,
 ) -> Screen:
     blocks: list[Any] = [
         heading(f"Заказ {order.public_number}"),
@@ -1601,7 +1602,7 @@ def owner_order_screen(
     if contact:
         buttons.append([link("Связаться с покупателем", contact)])
     if admin:
-        buttons.append([cb("К списку заказов", "admin:orders:all:1")])
+        buttons.append([cb("К списку заказов", back_data or "admin:orders:all:all:1")])
     else:
         buttons.append([cb("Открыть в админке", f"admin:order:{order.id}")])
     fallback = [
@@ -1635,7 +1636,8 @@ def admin_menu_screen(counts: dict[str, int], product_count: int) -> Screen:
     buttons = [
         [cb("Товары", "admin:products:1")],
         [cb("Добавить товар", "admin:add", "success")],
-        [cb("Заказы", "admin:orders:all:1")],
+        [cb("Заказы за сегодня", "admin:orders:all:today:1", "primary")],
+        [cb("Все заказы", "admin:orders:all:all:1")],
         [cb("Категории", "admin:categories")],
         [cb("Выход", "menu")],
     ]
@@ -1830,27 +1832,87 @@ def admin_orders_screen(
     pages: int,
     counts: dict[str, int],
     settings: Settings,
+    *,
+    items_by_order: dict[int, list[OrderItem]],
+    selected_date: date | None = None,
+    total: int | None = None,
+    total_sum: int = 0,
 ) -> Screen:
-    blocks: list[Any] = [heading("Заказы")]
+    today = datetime.now(tz(settings.timezone)).date()
+    yesterday = today - timedelta(days=1)
+    date_token = selected_date.isoformat() if selected_date else "all"
+    title = (
+        f"Заказы за {selected_date.strftime('%d.%m.%Y')}"
+        if selected_date
+        else "Все заказы"
+    )
+    resolved_total = len(orders) if total is None else total
+    summary = f"Заказов: {resolved_total}  ·  Сумма: {format_rub(total_sum)}"
+    blocks: list[Any] = [heading(title), paragraph(summary)]
+    buttons: list[list[Btn]] = [
+        [
+            cb(
+                "Сегодня",
+                f"admin:orders:{status}:{today.isoformat()}:1",
+                "primary" if selected_date == today else None,
+            ),
+            cb(
+                "Вчера",
+                f"admin:orders:{status}:{yesterday.isoformat()}:1",
+                "primary" if selected_date == yesterday else None,
+            ),
+            cb(
+                "Все даты",
+                f"admin:orders:{status}:all:1",
+                "primary" if selected_date is None else None,
+            ),
+        ]
+    ]
+    if selected_date is not None:
+        prev_day = selected_date - timedelta(days=1)
+        next_day = selected_date + timedelta(days=1)
+        buttons.append(
+            [
+                cb(
+                    f"← {prev_day.strftime('%d.%m')}",
+                    f"admin:orders:{status}:{prev_day.isoformat()}:1",
+                ),
+                cb("Выбрать дату", f"admin:orders_date:{status}:{date_token}"),
+                cb(
+                    f"{next_day.strftime('%d.%m')} →",
+                    f"admin:orders:{status}:{next_day.isoformat()}:1",
+                ),
+            ]
+        )
+    else:
+        buttons.append([cb("Выбрать дату", f"admin:orders_date:{status}:all")])
     filter_rows: list[list[Btn]] = []
     row: list[Btn] = []
     for value, label in STATUS_FILTERS:
         suffix = ""
         if value != "all":
             suffix = f" ({counts.get(value, 0)})"
-        row.append(cb(f"{label}{suffix}", f"admin:orders:{value}:1", "primary" if value == status else None))
+        row.append(
+            cb(
+                f"{label}{suffix}",
+                f"admin:orders:{value}:{date_token}:1",
+                "primary" if value == status else None,
+            )
+        )
         if len(row) == 3:
             filter_rows.append(row)
             row = []
     if row:
         filter_rows.append(row)
     blocks.append(paragraph("Фильтр по статусу:"))
-    buttons = filter_rows
+    buttons.extend(filter_rows)
     if pages > 1:
         blocks.append(paragraph(f"Страница {page} из {pages}"))
     if not orders:
-        blocks.append(paragraph("Заказов с таким статусом нет."))
+        blocks.append(paragraph("Заказов не найдено."))
     for order in orders:
+        order_items = items_by_order.get(order.id, [])
+        blocks.append(divider())
         blocks.append(
             paragraph(
                 [
@@ -1864,6 +1926,15 @@ def admin_orders_screen(
                 ]
             )
         )
+        if order_items:
+            item_lines = [
+                f"• {truncate(item.display_title, 60)} × {item.qty} — "
+                f"{format_rub(item.line_total_kopecks)}"
+                for item in order_items
+            ]
+            blocks.append(paragraph([bold("Состав:"), "\n", "\n".join(item_lines)]))
+        else:
+            blocks.append(paragraph([bold("Состав:"), " —"]))
         buttons.append(
             [
                 cb(
@@ -1874,13 +1945,62 @@ def admin_orders_screen(
         )
     nav: list[Btn] = []
     if page > 1:
-        nav.append(cb("Назад", f"admin:orders:{status}:{page - 1}"))
+        nav.append(cb("Назад", f"admin:orders:{status}:{date_token}:{page - 1}"))
     if page < pages:
-        nav.append(cb("Дальше", f"admin:orders:{status}:{page + 1}"))
+        nav.append(cb("Дальше", f"admin:orders:{status}:{date_token}:{page + 1}"))
     if nav:
         buttons.append(nav)
     buttons.append([cb("В админку", "admin:menu")])
-    return Screen(blocks=blocks, buttons=buttons, fallback="<b>Заказы</b>")
+    fallback_lines = [f"<b>{esc(title)}</b>", esc(summary)]
+    if not orders:
+        fallback_lines.append("Заказов не найдено.")
+    for order in orders:
+        fallback_lines.extend(
+            [
+                "",
+                f"<b>{esc(order.public_number)}</b> · {esc(order.status_label)} · "
+                f"{esc(format_rub(order.total_kopecks))}",
+                f"{esc(order.customer_name)} · "
+                f"{esc(fmt_dt(order.created_at, settings.timezone))}",
+            ]
+        )
+        order_items = items_by_order.get(order.id, [])
+        if order_items:
+            fallback_lines.append("Состав:")
+            for item in order_items:
+                fallback_lines.append(
+                    f"• {esc(truncate(item.display_title, 60))} × {item.qty} — "
+                    f"{esc(format_rub(item.line_total_kopecks))}"
+                )
+        else:
+            fallback_lines.append("Состав: —")
+    return Screen(
+        blocks=blocks,
+        buttons=buttons,
+        fallback="\n".join(fallback_lines),
+    )
+
+
+def admin_orders_date_screen(
+    *,
+    error: str | None = None,
+    back_data: str = "admin:orders:all:all:1",
+) -> Screen:
+    blocks: list[Any] = [
+        heading("Заказы за дату"),
+        paragraph("Напишите дату в формате ДД.ММ.ГГГГ, например 23.12.2026."),
+    ]
+    if error:
+        blocks.append(paragraph(bold(error)))
+    fallback = (
+        f"<b>Заказы за дату</b>\n"
+        f"{esc(error or 'Напишите дату в формате ДД.ММ.ГГГГ.')}"
+    )
+    return Screen(
+        blocks=blocks,
+        buttons=[[cb("Назад", back_data)]],
+        fallback=fallback,
+    )
 
 
 def admin_track_screen(order: Order, *, error: str | None = None) -> Screen:

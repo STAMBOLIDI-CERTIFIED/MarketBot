@@ -472,14 +472,48 @@ class ShopService:
     def count_user_orders(self, user_id: int) -> int:
         return self.repo.count_user_orders(user_id)
 
-    def admin_orders(self, status: str, page: int = 1, per_page: int = 8) -> list[Order]:
-        return self.repo.get_orders(status=status, page=page, per_page=per_page)
+    def admin_orders(
+        self,
+        status: str,
+        page: int = 1,
+        per_page: int = 8,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> list[Order]:
+        return self.repo.get_orders(
+            status=status,
+            page=page,
+            per_page=per_page,
+            date_from=date_from,
+            date_to=date_to,
+        )
 
-    def count_admin_orders(self, status: str) -> int:
-        return self.repo.count_orders(status)
+    def count_admin_orders(
+        self,
+        status: str,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> int:
+        return self.repo.count_orders(status, date_from=date_from, date_to=date_to)
 
-    def status_counts(self) -> dict[str, int]:
-        return self.repo.status_counts()
+    def admin_orders_sum(
+        self,
+        status: str,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> int:
+        return self.repo.sum_orders(status, date_from=date_from, date_to=date_to)
+
+    def status_counts(
+        self,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> dict[str, int]:
+        return self.repo.status_counts(date_from=date_from, date_to=date_to)
 
     # ---------- internals ----------
 

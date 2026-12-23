@@ -413,18 +413,39 @@ class Repository:
     def count_user_orders(self, user_id: int) -> int:
         return int(self.db.scalar("SELECT COUNT(*) FROM orders WHERE user_id = ?", (user_id,)) or 0)
 
+    def _orders_where(
+        self,
+        status: str | None = None,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> tuple[str, list[Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            where.append("status = ?")
+            params.append(status)
+        if date_from is not None:
+            where.append("created_at >= ?")
+            params.append(date_from)
+        if date_to is not None:
+            where.append("created_at < ?")
+            params.append(date_to)
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        return clause, params
+
     def get_orders(
         self,
         *,
         status: str | None = None,
         page: int = 1,
         per_page: int = 8,
+        date_from: int | None = None,
+        date_to: int | None = None,
     ) -> list[Order]:
-        params: list[Any] = []
-        where = ""
-        if status and status != "all":
-            where = "WHERE status = ?"
-            params.append(status)
+        where, params = self._orders_where(
+            status, date_from=date_from, date_to=date_to
+        )
         params.extend([per_page, max(0, page - 1) * per_page])
         rows = self.db.fetchall(
             f"SELECT * FROM orders {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
@@ -432,10 +453,37 @@ class Repository:
         )
         return [Order.from_row(row) for row in rows]
 
-    def count_orders(self, status: str | None = None) -> int:
-        if status and status != "all":
-            return int(self.db.scalar("SELECT COUNT(*) FROM orders WHERE status = ?", (status,)) or 0)
-        return int(self.db.scalar("SELECT COUNT(*) FROM orders") or 0)
+    def count_orders(
+        self,
+        status: str | None = None,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> int:
+        where, params = self._orders_where(
+            status, date_from=date_from, date_to=date_to
+        )
+        return int(
+            self.db.scalar(f"SELECT COUNT(*) FROM orders {where}", tuple(params)) or 0
+        )
+
+    def sum_orders(
+        self,
+        status: str | None = None,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> int:
+        where, params = self._orders_where(
+            status, date_from=date_from, date_to=date_to
+        )
+        return int(
+            self.db.scalar(
+                f"SELECT COALESCE(SUM(total_kopecks), 0) FROM orders {where}",
+                tuple(params),
+            )
+            or 0
+        )
 
     def insert_order(
         self,
@@ -638,8 +686,17 @@ class Repository:
             (order_id,),
         )
 
-    def status_counts(self) -> dict[str, int]:
-        rows = self.db.fetchall("SELECT status, COUNT(*) AS n FROM orders GROUP BY status")
+    def status_counts(
+        self,
+        *,
+        date_from: int | None = None,
+        date_to: int | None = None,
+    ) -> dict[str, int]:
+        where, params = self._orders_where(date_from=date_from, date_to=date_to)
+        rows = self.db.fetchall(
+            f"SELECT status, COUNT(*) AS n FROM orders {where} GROUP BY status",
+            tuple(params),
+        )
         return {row["status"]: int(row["n"]) for row in rows}
 
     # ---------- update deduplication ----------

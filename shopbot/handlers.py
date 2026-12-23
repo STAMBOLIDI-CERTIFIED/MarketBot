@@ -4,6 +4,7 @@ import asyncio
 import logging
 import secrets
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from .photos import PhotoCache
 from .renderer import Renderer
 from .repository import Repository
 from .services import ShopService
+from .utils import tz
 from .validation import (
     validate_address,
     validate_birthday,
@@ -93,6 +95,16 @@ class CallbackAlert(Exception):
 
 def _pages(total: int, per_page: int) -> int:
     return max(1, (total + per_page - 1) // per_page)
+
+
+def _parse_order_date(raw: str) -> date | None:
+    value = raw.strip()
+    for fmt in ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _int(value: str) -> int:
@@ -975,6 +987,9 @@ class BotHandlers:
         if state == State.ADMIN_ADD.value:
             await self._admin_add_text(ctx, text, data)
             return
+        if state == State.ADMIN_ORDERS_DATE.value:
+            await self._admin_orders_date_text(ctx, text, data)
+            return
         if state == State.ADMIN_EDIT.value:
             await self._admin_edit_text(ctx, text, data)
             return
@@ -1400,7 +1415,13 @@ class BotHandlers:
     ) -> None:
         items = self.repo.get_order_items(order.id)
         admin = data.get("view") == "admin"
-        screen = ui.owner_order_screen(self.settings, order, items, admin=admin)
+        screen = ui.owner_order_screen(
+            self.settings,
+            order,
+            items,
+            admin=admin,
+            back_data=self._admin_orders_back(data) if admin else None,
+        )
         data = dict(data)
         data["order_id"] = order.id
         state = State.ADMIN_ORDER.value if admin else State.ORDER.value
@@ -1513,8 +1534,19 @@ class BotHandlers:
             self.repo.set_product_active(product_id, not product.is_active)
             await self._show_admin_product(ctx, product_id)
             return
-        if len(parts) == 4 and parts[1] == "orders":
-            await self._show_admin_orders(ctx, parts[2], _int(parts[3]))
+        if len(parts) in {4, 5} and parts[1] == "orders":
+            if len(parts) == 4:
+                await self._show_admin_orders(ctx, parts[2], _int(parts[3]))
+            else:
+                await self._show_admin_orders(
+                    ctx,
+                    parts[2],
+                    _int(parts[4]),
+                    date_token=parts[3],
+                )
+            return
+        if len(parts) == 4 and parts[1] == "orders_date":
+            await self._admin_orders_date_prompt(ctx, parts[2], parts[3])
             return
         if len(parts) == 3 and parts[1] == "order":
             order_id = _int(parts[2])
@@ -1527,7 +1559,13 @@ class BotHandlers:
             session_data["order_id"] = order.id
             await self._respond(
                 ctx,
-                ui.owner_order_screen(self.settings, order, items, admin=True),
+                ui.owner_order_screen(
+                    self.settings,
+                    order,
+                    items,
+                    admin=True,
+                    back_data=self._admin_orders_back(session_data),
+                ),
                 State.ADMIN_ORDER.value,
                 session_data,
             )
@@ -1603,20 +1641,176 @@ class BotHandlers:
                 session_data,
             )
 
-    async def _show_admin_orders(self, ctx: Ctx, status: str, page: int) -> None:
+    def _resolve_admin_date(self, token: str) -> date | None:
+        value = (token or "").strip()
+        if value in {"", "all"}:
+            return None
+        today = datetime.now(tz(self.settings.timezone)).date()
+        if value == "today":
+            return today
+        if value == "yesterday":
+            return today - timedelta(days=1)
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            return None
+
+    def _day_bounds(self, day: date) -> tuple[int, int]:
+        start = datetime(day.year, day.month, day.day, tzinfo=tz(self.settings.timezone))
+        next_day = day + timedelta(days=1)
+        end = datetime(
+            next_day.year,
+            next_day.month,
+            next_day.day,
+            tzinfo=tz(self.settings.timezone),
+        )
+        return int(start.timestamp()), int(end.timestamp())
+
+    def _admin_orders_back(self, data: dict[str, Any]) -> str:
+        status = str(data.get("admin_status") or "all")
         if status != "all" and status not in KNOWN_STATUSES:
             status = "all"
-        total = self.service.count_admin_orders(status)
+        selected = self._resolve_admin_date(str(data.get("admin_date") or "all"))
+        date_token = selected.isoformat() if selected else "all"
+        try:
+            page = max(1, int(data.get("admin_page") or 1))
+        except (TypeError, ValueError):
+            page = 1
+        return f"admin:orders:{status}:{date_token}:{page}"
+
+    async def _show_admin_orders(
+        self,
+        ctx: Ctx,
+        status: str,
+        page: int,
+        *,
+        date_token: str = "all",
+        new: bool = False,
+    ) -> None:
+        if status != "all" and status not in KNOWN_STATUSES:
+            status = "all"
+        selected_date = self._resolve_admin_date(date_token)
+        date_from: int | None = None
+        date_to: int | None = None
+        if selected_date is not None:
+            date_from, date_to = self._day_bounds(selected_date)
+        total = self.service.count_admin_orders(
+            status,
+            date_from=date_from,
+            date_to=date_to,
+        )
         pages = _pages(total, PER_PAGE_ADMIN_ORDERS)
         page = min(max(1, page), pages)
-        orders = self.service.admin_orders(status, page=page, per_page=PER_PAGE_ADMIN_ORDERS)
-        counts = self.service.status_counts()
-        screen = ui.admin_orders_screen(orders, status, page, pages, counts, self.settings)
+        orders = self.service.admin_orders(
+            status,
+            page=page,
+            per_page=PER_PAGE_ADMIN_ORDERS,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        counts = self.service.status_counts(date_from=date_from, date_to=date_to)
+        total_sum = self.service.admin_orders_sum(
+            status,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        items_by_order = {
+            order.id: self.repo.get_order_items(order.id) for order in orders
+        }
+        stored_date = selected_date.isoformat() if selected_date else "all"
+        screen = ui.admin_orders_screen(
+            orders,
+            status,
+            page,
+            pages,
+            counts,
+            self.settings,
+            items_by_order=items_by_order,
+            selected_date=selected_date,
+            total=total,
+            total_sum=total_sum,
+        )
+        session_data = {
+            "view": "admin",
+            "admin_status": status,
+            "admin_date": stored_date,
+            "admin_page": page,
+        }
+        if new:
+            await self._respond_new(
+                ctx,
+                screen,
+                State.ADMIN_ORDERS.value,
+                session_data,
+            )
+        else:
+            await self._respond(
+                ctx,
+                screen,
+                State.ADMIN_ORDERS.value,
+                session_data,
+            )
+
+    async def _admin_orders_date_prompt(
+        self,
+        ctx: Ctx,
+        status: str,
+        date_token: str,
+    ) -> None:
+        if status != "all" and status not in KNOWN_STATUSES:
+            status = "all"
+        selected = self._resolve_admin_date(date_token)
+        stored_date = selected.isoformat() if selected else "all"
+        session_data = {
+            "view": "admin",
+            "admin_status": status,
+            "admin_date": stored_date,
+            "admin_page": 1,
+        }
+        back_data = f"admin:orders:{status}:{stored_date}:1"
         await self._respond(
             ctx,
-            screen,
-            State.ADMIN_ORDERS.value,
-            {"view": "admin", "admin_status": status},
+            ui.admin_orders_date_screen(back_data=back_data),
+            State.ADMIN_ORDERS_DATE.value,
+            session_data,
+        )
+
+    async def _admin_orders_date_text(
+        self,
+        ctx: Ctx,
+        text: str,
+        data: dict[str, Any],
+    ) -> None:
+        status = str(data.get("admin_status") or "all")
+        if status != "all" and status not in KNOWN_STATUSES:
+            status = "all"
+        selected = self._resolve_admin_date(str(data.get("admin_date") or "all"))
+        stored_date = selected.isoformat() if selected else "all"
+        back_data = f"admin:orders:{status}:{stored_date}:1"
+        parsed = _parse_order_date(text)
+        if parsed is None:
+            error_data = {
+                "view": "admin",
+                "admin_status": status,
+                "admin_date": stored_date,
+                "admin_page": 1,
+            }
+            await self._respond_new(
+                ctx,
+                ui.admin_orders_date_screen(
+                    error="Не получилось разобрать дату. Введите, например, 23.12.2026.",
+                    back_data=back_data,
+                ),
+                State.ADMIN_ORDERS_DATE.value,
+                error_data,
+            )
+            return
+        await self._show_admin_orders(
+            ctx,
+            status,
+            1,
+            date_token=parsed.isoformat(),
+            new=True,
         )
 
     async def _admin_edit_start(self, ctx: Ctx, product_id: int, field: str) -> None:

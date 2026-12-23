@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -89,7 +89,11 @@ def test_all_screens_serialize(shop, make_order):
             1,
             {OrderStatus.AWAITING_PAYMENT.value: 1},
             settings,
+            items_by_order={order.id: items},
+            total=1,
+            total_sum=order.total_kopecks,
         ),
+        "admin_orders_date": ui.admin_orders_date_screen(),
         "admin_track": ui.admin_track_screen(order),
         "admin_cancel": ui.admin_cancel_screen(order),
         "admin_categories": ui.admin_categories_screen(categories),
@@ -150,6 +154,47 @@ def test_orders_screen_separates_header_from_order_cards(shop, make_order):
     assert dividers == [3, 8]
     assert dividers[0] < order_buttons[0]
     assert dividers[1] < order_buttons[1]
+
+
+def test_admin_orders_screen_shows_day_items_and_keeps_date(shop, make_order):
+    repo, _service, settings, _db = shop
+    order, _product, _ = make_order()
+    items = repo.get_order_items(order.id)
+    selected = date(2026, 12, 23)
+
+    screen = ui.admin_orders_screen(
+        [order],
+        "all",
+        1,
+        1,
+        {OrderStatus.AWAITING_PAYMENT.value: 1},
+        settings,
+        items_by_order={order.id: items},
+        selected_date=selected,
+        total=1,
+        total_sum=order.total_kopecks,
+    )
+    text = screen.plain_text()
+    callbacks = [button.callback_data for row in screen.buttons for button in row]
+
+    assert "Заказы за 23.12.2026" in text
+    assert "Заказов: 1" in text
+    assert "Сумма:" in text
+    assert items[0].display_title in text
+    assert f"× {items[0].qty}" in text
+    assert "admin:orders:all:2026-12-23:1" in callbacks
+    assert "admin:orders:awaiting_payment:2026-12-23:1" in callbacks
+    assert "admin:orders_date:all:2026-12-23" in callbacks
+    assert "admin:orders:all:2026-12-22:1" in callbacks
+    assert "admin:orders:all:2026-12-24:1" in callbacks
+
+    menu_callbacks = [
+        button.callback_data
+        for row in ui.admin_menu_screen({}, 1).buttons
+        for button in row
+    ]
+    assert "admin:orders:all:today:1" in menu_callbacks
+    assert "admin:orders:all:all:1" in menu_callbacks
 
 
 def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):

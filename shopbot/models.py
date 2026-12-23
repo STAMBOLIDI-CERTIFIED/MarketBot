@@ -144,6 +144,7 @@ class State(str, Enum):
     ADMIN_ADD = "admin_add"
     ADMIN_EDIT = "admin_edit"
     ADMIN_ORDERS = "admin_orders"
+    ADMIN_ORDERS_DATE = "admin_orders_date"
     ADMIN_ORDER = "admin_order"
     ADMIN_TRACK = "admin_track"
     ADMIN_CANCEL = "admin_cancel"

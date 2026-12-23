@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from aiogram.types import Birthdate, CallbackQuery, Chat, DirectMessagesTopic, Message, User
 
 from shopbot import ui
 from shopbot.handlers import BotHandlers, Ctx
 from shopbot.models import OrderStatus
+from shopbot.money import format_rub
 
 
 class FakeMessage:
@@ -286,6 +288,78 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
         owner.message_id = renderer.message_id
         await handlers._route(owner, f"admin:order:{order.id}")
         assert handlers._state(owner) == "admin_order"
+
+    asyncio.run(run())
+
+
+def test_admin_orders_day_view_shows_items_and_date_input(shop, make_order):
+    repo, service, settings, db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    zone = ZoneInfo(settings.timezone)
+    first, first_product, _ = make_order(user_id=1, token="admin-day-1")
+    second, _second_product, _ = make_order(
+        user_id=2, qty=2, token="admin-day-2"
+    )
+    day_start = int(datetime(2026, 12, 23, 0, 0, tzinfo=zone).timestamp())
+    next_start = int(datetime(2026, 12, 24, 0, 0, tzinfo=zone).timestamp())
+    db.execute(
+        "UPDATE orders SET created_at = ? WHERE id = ?",
+        (day_start + 12 * 3600, first.id),
+    )
+    db.execute(
+        "UPDATE orders SET created_at = ? WHERE id = ?",
+        (next_start + 60, second.id),
+    )
+    owner = owner_ctx(999)
+
+    async def run():
+        await handlers._route(owner, "admin:orders:all:2026-12-23:1")
+        screen = renderer.sent[-1][2]
+        text = screen.plain_text()
+
+        assert "Заказы за 23.12.2026" in text
+        assert first.public_number in text
+        assert second.public_number not in text
+        assert first_product.title in text
+        assert f"Заказов: 1  ·  Сумма: {format_rub(first.total_kopecks)}" in text
+        assert any("Ждут оплаты (1)" in button.text for row in screen.buttons for button in row)
+        callbacks = [
+            button.callback_data for row in screen.buttons for button in row
+        ]
+        assert "admin:orders:all:2026-12-23:1" in callbacks
+
+        owner.message_id = None
+        await handlers._route(owner, f"admin:order:{first.id}")
+        order_callbacks = [
+            button.callback_data
+            for row in renderer.sent[-1][2].buttons
+            for button in row
+        ]
+        assert "admin:orders:all:2026-12-23:1" in order_callbacks
+
+        owner.message_id = None
+        await handlers._route(owner, "admin:orders_date:all:2026-12-23")
+        assert handlers._state(owner) == "admin_orders_date"
+        prompt_callbacks = [
+            button.callback_data
+            for row in renderer.sent[-1][2].buttons
+            for button in row
+        ]
+        assert "admin:orders:all:2026-12-23:1" in prompt_callbacks
+
+        owner.message_id = None
+        await handlers._on_text(owner, "не дата")
+        assert handlers._state(owner) == "admin_orders_date"
+        assert "Не получилось разобрать дату" in renderer.sent[-1][2].plain_text()
+
+        owner.message_id = None
+        await handlers._on_text(owner, "23.12.2026")
+        assert handlers._state(owner) == "admin_orders"
+        date_text = renderer.sent[-1][2].plain_text()
+        assert "Заказы за 23.12.2026" in date_text
+        assert first_product.title in date_text
 
     asyncio.run(run())
 
