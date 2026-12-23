@@ -1133,7 +1133,7 @@ class BotHandlers:
             else:
                 await self._respond(ctx, screen, State.ORDER.value, data)
             return
-        if order.status == OrderStatus.AWAITING_CONFIRMATION.value:
+        if order.status == OrderStatus.AWAITING_CONFIRMATION.value and order.payer_full_name:
             await self._respond(
                 ctx,
                 ui.pending_screen(order),
@@ -1144,7 +1144,10 @@ class BotHandlers:
         if order.status not in {
             OrderStatus.AWAITING_PAYMENT.value,
             OrderStatus.PAYMENT_FAILED.value,
-        }:
+        } and not (
+            order.status == OrderStatus.AWAITING_CONFIRMATION.value
+            and not order.payer_full_name
+        ):
             raise CallbackAlert("Для этого заказа оплата уже не требуется.")
         screen = ui.payment_payer_screen(order, error=error)
         if new:
@@ -1160,13 +1163,16 @@ class BotHandlers:
         matches_recipient: bool,
     ) -> None:
         order = self._user_order(ctx, order_id)
-        if order.status == OrderStatus.AWAITING_CONFIRMATION.value:
+        if order.status == OrderStatus.AWAITING_CONFIRMATION.value and order.payer_full_name:
             await self._payment_payer_screen(ctx, order_id)
             return
         if order.status not in {
             OrderStatus.AWAITING_PAYMENT.value,
             OrderStatus.PAYMENT_FAILED.value,
-        }:
+        } and not (
+            order.status == OrderStatus.AWAITING_CONFIRMATION.value
+            and not order.payer_full_name
+        ):
             raise CallbackAlert("Для этого заказа оплата уже не требуется.")
         if matches_recipient:
             try:

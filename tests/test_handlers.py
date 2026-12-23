@@ -728,6 +728,41 @@ def test_payment_for_another_person_requires_fio_and_screenshot(shop, make_order
     asyncio.run(run())
 
 
+def test_legacy_awaiting_confirmation_order_can_add_payer_and_receipt(shop, make_order):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    order, _product, _created = make_order()
+    service.claim_payment(order.id, order.user_id)
+    ctx = buyer_ctx()
+
+    async def run():
+        await handlers._route(ctx, f"receipt:{order.id}")
+        assert handlers._state(ctx) == "payment_payer"
+        assert "ФИО получателя: Иванов Иван Иванович" in renderer.sent[-1][2].plain_text()
+
+        await handlers._route(ctx, f"pay:self:{order.id}")
+        assert handlers._state(ctx) == "receipt"
+        current = service.get_order_view(order.id)[0]
+        assert current.payer_full_name == "Иванов Иван Иванович"
+        assert current.payer_matches_recipient is True
+
+        await handlers._on_media(
+            ctx,
+            SimpleNamespace(
+                photo=None,
+                document=SimpleNamespace(file_id="legacy-receipt"),
+            ),
+        )
+        current = service.get_order_view(order.id)[0]
+        assert current.status == OrderStatus.AWAITING_CONFIRMATION.value
+        assert current.receipt_file_id == "legacy-receipt"
+        assert renderer.receipts[-1][1:] == ("legacy-receipt", "document")
+
+    asyncio.run(run())
+
+
 def test_forward_receipt_caption_identifies_order_and_payer(shop, make_order):
     _repo, service, settings, _db = shop
     settings.owner_id = 999
