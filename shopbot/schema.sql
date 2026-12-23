@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS products (
     colors_note TEXT NOT NULL DEFAULT '',
     option_kind TEXT NOT NULL DEFAULT '',
     option_choices TEXT NOT NULL DEFAULT '[]',
+    option_prices TEXT NOT NULL DEFAULT '{}',
     photo_paths TEXT NOT NULL DEFAULT '[]',
     delivery_size TEXT NOT NULL DEFAULT 'medium',
     is_active INTEGER NOT NULL DEFAULT 1,

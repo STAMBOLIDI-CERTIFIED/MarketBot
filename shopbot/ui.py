@@ -250,14 +250,16 @@ def table(
     )
 
 
-def _price_with_old(product: Product) -> Any:
+def _price_with_old(product: Product, selected_option: str = "") -> Any:
+    base_price = product.base_price_for(selected_option)
+    unit_price = product.unit_price_for(selected_option)
     if product.discount_percent > 0:
         return [
-            strike(format_rub(product.price_kopecks)),
+            strike(format_rub(base_price)),
             "\n",
-            bold(format_rub(product.unit_price)),
+            bold(format_rub(unit_price)),
         ]
-    return format_rub(product.unit_price)
+    return format_rub(unit_price)
 
 
 def _stock_line(product: Product) -> str:
@@ -551,10 +553,15 @@ def catalog_screen(
             if product.category_title:
                 fallback_lines.append(esc(product.category_title))
 
-            if product.price_kopecks <= 0:
+            if not product.has_price:
                 fallback_lines.extend(["Цена по запросу", "Наличие уточняйте у продавца."])
             else:
-                if product.discount_percent > 0:
+                if product.has_option_prices:
+                    price_text = f"от {format_rub(product.min_unit_price)}"
+                    if product.discount_percent > 0:
+                        price_text += f" (−{product.discount_percent}%)"
+                    fallback_lines.append(esc(price_text))
+                elif product.discount_percent > 0:
                     fallback_lines.append(
                         f"Было: {esc(format_rub(product.price_kopecks))} · "
                         f"Сейчас: {esc(format_rub(product.unit_price))} "
@@ -642,13 +649,23 @@ def _option_blocks(
 ) -> tuple[list[Any], list[list[Btn]]]:
     blocks: list[Any] = []
     rows: list[list[Btn]] = []
-    heading_text = "Доступные варианты:" if product.option_kind == "variant" else "Доступные цвета:"
+    colors_heading = (
+        "Доступные цвета:"
+        if product.option_kind != "variant" or product.has_option_prices
+        else "Доступные варианты:"
+    )
     if product.colors_note:
-        blocks.append(paragraph([bold(heading_text + " "), product.colors_note]))
+        blocks.append(paragraph([bold(colors_heading + " "), product.colors_note]))
     if not product.requires_option:
         return blocks, rows
     if selected_option:
-        blocks.append(paragraph([bold("Выбрано: "), selected_option]))
+        selected_text = selected_option
+        if selected_option in product.option_prices:
+            selected_text = (
+                f"{selected_option} — "
+                f"{format_rub(product.unit_price_for(selected_option))}"
+            )
+        blocks.append(paragraph([bold("Выбрано: "), selected_text]))
     else:
         prompt = "Выберите вариант:" if product.option_kind == "variant" else "Выберите цвет:"
         blocks.append(paragraph(bold(prompt)))
@@ -656,9 +673,12 @@ def _option_blocks(
         row: list[Btn] = []
         for offset, choice in enumerate(product.option_choices[index : index + 2]):
             choice_index = index + offset
+            label = choice
+            if choice in product.option_prices:
+                label = f"{choice} — {format_rub(product.unit_price_for(choice))}"
             row.append(
                 cb(
-                    choice,
+                    label,
                     f"color:{product.id}:{choice_index}",
                     "success" if choice == selected_option else None,
                 )
@@ -709,7 +729,9 @@ def product_screen(
     blocks.extend(option_blocks)
     if product.colors_note:
         heading_text = (
-            "Доступные варианты" if product.option_kind == "variant" else "Доступные цвета"
+            "Доступные цвета"
+            if product.option_kind != "variant" or product.has_option_prices
+            else "Доступные варианты"
         )
         fallback_lines.append(f"{heading_text}: {esc(product.colors_note)}")
     if product.requires_option:
@@ -720,7 +742,7 @@ def product_screen(
                 "Выберите вариант." if product.option_kind == "variant" else "Выберите цвет."
             )
     photo_nav = _photo_nav_row(product, current_photo, photo_count)
-    if product.price_kopecks <= 0:
+    if not product.has_price:
         blocks.append(paragraph([bold("Цена по запросу")]))
         blocks.append(paragraph("Стоимость уточняйте у продавца."))
         buttons.append([cb("💬 Уточнить цену", "help")])
@@ -729,20 +751,33 @@ def product_screen(
         buttons.append([cb("Назад", back_data), cb(f"Корзина ({cart_count})", "cart")])
         fallback_lines.extend(["Цена по запросу", "Стоимость уточняйте у продавца."])
         return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback_lines))
-    if product.discount_percent > 0:
+    show_from = product.has_option_prices and not selected_option
+    base_price = product.min_base_price_kopecks if show_from else product.base_price_for(selected_option)
+    unit_price = product.min_unit_price if show_from else product.unit_price_for(selected_option)
+    price_prefix = "от " if show_from else ""
+    if product.discount_percent > 0 and not show_from:
         blocks.append(
             paragraph(
                 [
                     "Старая цена: ",
-                    strike(format_rub(product.price_kopecks)),
+                    strike(format_rub(base_price)),
                     "\nЦена: ",
-                    bold(format_rub(product.unit_price)),
+                    bold(format_rub(unit_price)),
                     f"\nСкидка: {product.discount_percent}%",
                 ]
             )
         )
     else:
-        blocks.append(paragraph(["Цена: ", bold(format_rub(product.unit_price))]))
+        blocks.append(
+            paragraph(
+                [
+                    "Цена: ",
+                    bold(f"{price_prefix}{format_rub(unit_price)}"),
+                ]
+            )
+        )
+        if product.discount_percent > 0:
+            blocks.append(paragraph(f"Скидка: {product.discount_percent}%"))
     blocks.append(paragraph(_stock_line(product)))
     available = product.available
     if available <= 0:
@@ -771,10 +806,12 @@ def product_screen(
     if photo_nav is not None:
         buttons.append(photo_nav)
     buttons.append([cb("Назад", back_data), cb(f"Корзина ({cart_count})", "cart")])
-    fallback_lines.append(f"Цена: {esc(format_rub(product.unit_price))}")
-    if product.discount_percent:
+    fallback_lines.append(
+        f"Цена: {esc(price_prefix + format_rub(unit_price))}"
+    )
+    if product.discount_percent and not show_from:
         fallback_lines.append(
-            f"Без скидки: {esc(format_rub(product.price_kopecks))} ({product.discount_percent}%)"
+            f"Без скидки: {esc(format_rub(base_price))} ({product.discount_percent}%)"
         )
     fallback_lines.append(esc(_stock_line(product)))
     fallback_lines.append(f"Количество: {qty}")
@@ -807,7 +844,7 @@ def cart_screen(
             [
                 truncate(line.display_title, 36),
                 str(line.qty),
-                _price_with_old(line.product),
+                _price_with_old(line.product, line.selected_option),
                 format_rub(line.total),
             ]
         )
@@ -1019,7 +1056,7 @@ def summary_screen(
             [
                 truncate(line.display_title, 36),
                 str(line.qty),
-                format_rub(line.product.unit_price),
+                format_rub(line.unit_price),
                 format_rub(line.total),
             ]
         )
@@ -1693,6 +1730,10 @@ def admin_product_screen(product: Product) -> Screen:
     size_label = DELIVERY_SIZE_LABELS.get(
         product.delivery_size, DELIVERY_SIZE_LABELS[DeliverySize.MEDIUM.value]
     )
+    option_price_lines = [
+        f"{name}: {format_rub(product.unit_price_for(name))}"
+        for name in product.option_prices
+    ]
     blocks = [
         heading(product.title),
         paragraph(f"Категория: {product.category_title}"),
@@ -1704,6 +1745,8 @@ def admin_product_screen(product: Product) -> Screen:
         paragraph(f"Статус: {'активен' if product.is_active else 'скрыт'}"),
         paragraph(product.description or "Описание не заполнено."),
     ]
+    if option_price_lines:
+        blocks.append(paragraph("Цены вариантов: " + "; ".join(option_price_lines)))
     if product.photo_file_id:
         blocks.append(paragraph("Фото добавлено."))
     buttons = [
@@ -1718,7 +1761,15 @@ def admin_product_screen(product: Product) -> Screen:
     return Screen(
         blocks=blocks,
         buttons=buttons,
-        fallback=f"<b>{esc(product.title)}</b>\nЦена: {esc(format_rub(product.unit_price))}\nОстаток: {product.available}",
+        fallback=(
+            f"<b>{esc(product.title)}</b>\nЦена: {esc(format_rub(product.unit_price))}"
+            + (
+                f"\nВарианты: {esc('; '.join(option_price_lines))}"
+                if option_price_lines
+                else ""
+            )
+            + f"\nОстаток: {product.available}"
+        ),
     )
 
 

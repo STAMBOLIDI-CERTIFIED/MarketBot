@@ -30,6 +30,7 @@ PRODUCT_FIELDS = {
     "colors_note",
     "option_kind",
     "option_choices",
+    "option_prices",
     "photo_paths",
     "delivery_size",
     "is_active",
@@ -42,6 +43,17 @@ def _json_list(value: Any) -> str:
     if value is None:
         return "[]"
     return json.dumps([str(item) for item in value], ensure_ascii=False)
+
+
+def _json_prices(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if not value:
+        return "{}"
+    return json.dumps(
+        {str(key): int(price) for key, price in value.items()},
+        ensure_ascii=False,
+    )
 
 
 class Repository:
@@ -153,6 +165,7 @@ class Repository:
         colors_note: str = "",
         option_kind: str = "",
         option_choices: list[str] | None = None,
+        option_prices: dict[str, int] | None = None,
         photo_paths: list[str] | None = None,
         delivery_size: str = DeliverySize.MEDIUM.value,
     ) -> Product:
@@ -162,9 +175,9 @@ class Repository:
             INSERT INTO products(
                 category_id, title, description, price_kopecks, discount_percent,
                 stock, reserved, photo_file_id, colors_note, option_kind,
-                option_choices, photo_paths, delivery_size, is_active,
-                created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                option_choices, option_prices, photo_paths, delivery_size,
+                is_active, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             RETURNING id
             """,
             (
@@ -178,6 +191,7 @@ class Repository:
                 colors_note,
                 option_kind,
                 _json_list(option_choices),
+                _json_prices(option_prices),
                 _json_list(photo_paths),
                 delivery_size,
                 now,
@@ -204,6 +218,8 @@ class Repository:
         for key in ("option_choices", "photo_paths"):
             if key in fields:
                 fields[key] = _json_list(fields[key])
+        if "option_prices" in fields:
+            fields["option_prices"] = _json_prices(fields["option_prices"])
         fields["updated_at"] = now_ts()
         assignments = ", ".join(f"{key} = ?" for key in fields)
         params = list(fields.values()) + [product_id]
@@ -568,7 +584,7 @@ class Repository:
                     order_id,
                     line.product.id,
                     line.product.title,
-                    line.product.price_kopecks,
+                    line.base_price,
                     line.product.discount_percent,
                     line.unit_price,
                     line.qty,

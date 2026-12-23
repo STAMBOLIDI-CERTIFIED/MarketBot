@@ -16,6 +16,7 @@ from openpyxl import load_workbook
 from shopbot.config import Settings
 from shopbot.db import Database
 from shopbot.models import DeliverySize
+from shopbot.money import MoneyError, parse_rub_to_kopecks
 from shopbot.photos import PROJECT_ROOT
 from shopbot.repository import Repository
 from shopbot.utils import now_ts
@@ -85,11 +86,37 @@ def normalize_title(value: object) -> str:
     return " — ".join(lines)
 
 
-def price_kopecks(value: object) -> tuple[int, str]:
+def parse_price_variants(text: str) -> dict[str, int]:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return {}
+    variants: dict[str, int] = {}
+    for line in lines:
+        match = re.match(r"^(.+?)\s*:\s*(.+?)\s*$", line)
+        if match is None:
+            return {}
+        label = match.group(1).strip()
+        raw_price = match.group(2).strip()
+        if re.fullmatch(r"\d[\d\s]*(?:[.,]\d{1,2})?\s*₽?", raw_price) is None:
+            return {}
+        try:
+            price = parse_rub_to_kopecks(raw_price)
+        except MoneyError:
+            return {}
+        if not label or price <= 0 or label in variants:
+            return {}
+        variants[label] = price
+    return variants
+
+
+def price_kopecks(value: object) -> tuple[int, dict[str, int], str]:
     if isinstance(value, (int, float, Decimal)):
-        return int(Decimal(str(value)) * 100), ""
+        return int(Decimal(str(value)) * 100), {}, ""
     text = str(value or "").strip()
-    return 0, text
+    variants = parse_price_variants(text)
+    if variants:
+        return min(variants.values()), variants, ""
+    return 0, {}, text
 
 
 def parse_options(row: int, value: object) -> tuple[str, str, list[str]]:
@@ -166,9 +193,14 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
                 colors_note, option_kind, option_choices = parse_options(
                     row_number, sheet.cell(row_number, 4).value
                 )
-                price, price_note = price_kopecks(sheet.cell(row_number, 5).value)
+                price, option_prices, price_note = price_kopecks(
+                    sheet.cell(row_number, 5).value
+                )
                 if price_note:
                     description = f"Цены:\n{price_note}\n\n{description}".strip()
+                if option_prices:
+                    option_kind = "variant"
+                    option_choices = list(option_prices)
                 category_id = ensure_category(repo, CATEGORIES[row_number])
                 fields = {
                     "category_id": category_id,
@@ -180,6 +212,7 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
                     "colors_note": colors_note,
                     "option_kind": option_kind,
                     "option_choices": option_choices,
+                    "option_prices": option_prices,
                     "photo_paths": photos[row_number],
                     "delivery_size": delivery_size_for(
                         CATEGORIES[row_number], title

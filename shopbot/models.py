@@ -166,6 +166,33 @@ def _json_string_list(value: Any) -> list[str]:
     return [str(item) for item in parsed]
 
 
+def _json_price_map(value: Any) -> dict[str, int]:
+    if isinstance(value, dict):
+        source = value
+    elif not value:
+        return {}
+    else:
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        source = parsed
+    result: dict[str, int] = {}
+    for key, raw_price in source.items():
+        name = str(key).strip()
+        if not name:
+            continue
+        try:
+            price = int(raw_price)
+        except (TypeError, ValueError):
+            continue
+        if price >= 0:
+            result[name] = price
+    return result
+
+
 @dataclass(slots=True)
 class Product:
     id: int
@@ -183,6 +210,7 @@ class Product:
     colors_note: str = ""
     option_kind: str = ""
     option_choices: list[str] = field(default_factory=list)
+    option_prices: dict[str, int] = field(default_factory=dict)
     photo_paths: list[str] = field(default_factory=list)
     delivery_size: str = DeliverySize.MEDIUM.value
 
@@ -190,9 +218,41 @@ class Product:
     def available(self) -> int:
         return max(0, self.stock - self.reserved)
 
+    def base_price_for(self, selected_option: str = "") -> int:
+        if selected_option and selected_option in self.option_prices:
+            return self.option_prices[selected_option]
+        return self.price_kopecks
+
+    def unit_price_for(self, selected_option: str = "") -> int:
+        return discounted_price(
+            self.base_price_for(selected_option), self.discount_percent
+        )
+
     @property
     def unit_price(self) -> int:
-        return discounted_price(self.price_kopecks, self.discount_percent)
+        return self.unit_price_for()
+
+    @property
+    def has_option_prices(self) -> bool:
+        return bool(self.option_prices)
+
+    @property
+    def has_price(self) -> bool:
+        return self.price_kopecks > 0 or any(
+            price > 0 for price in self.option_prices.values()
+        )
+
+    @property
+    def min_base_price_kopecks(self) -> int:
+        prices = [price for price in self.option_prices.values() if price > 0]
+        if self.price_kopecks > 0:
+            prices.append(self.price_kopecks)
+        return min(prices) if prices else 0
+
+    @property
+    def min_unit_price(self) -> int:
+        base = self.min_base_price_kopecks
+        return discounted_price(base, self.discount_percent) if base > 0 else 0
 
     @property
     def requires_option(self) -> bool:
@@ -224,6 +284,11 @@ class Product:
                 _json_string_list(row["option_choices"])
                 if "option_choices" in keys
                 else []
+            ),
+            option_prices=(
+                _json_price_map(row["option_prices"])
+                if "option_prices" in keys
+                else {}
             ),
             photo_paths=(
                 _json_string_list(row["photo_paths"]) if "photo_paths" in keys else []
@@ -260,12 +325,16 @@ class CartLine:
         return self.product.title
 
     @property
+    def base_price(self) -> int:
+        return self.product.base_price_for(self.selected_option)
+
+    @property
     def unit_price(self) -> int:
-        return self.product.unit_price
+        return self.product.unit_price_for(self.selected_option)
 
     @property
     def subtotal(self) -> int:
-        return self.product.price_kopecks * self.qty
+        return self.base_price * self.qty
 
     @property
     def total(self) -> int:

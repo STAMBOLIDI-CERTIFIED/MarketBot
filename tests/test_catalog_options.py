@@ -49,7 +49,13 @@ def test_legacy_schema_gets_new_columns():
     def columns(table: str) -> set[str]:
         return {row[1] for row in db.conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
-    assert {"colors_note", "option_kind", "option_choices", "photo_paths"} <= columns("products")
+    assert {
+        "colors_note",
+        "option_kind",
+        "option_choices",
+        "option_prices",
+        "photo_paths",
+    } <= columns("products")
     assert "selected_option" in columns("cart_items")
     assert "selected_option" in columns("order_items")
     db.close()
@@ -185,6 +191,133 @@ def test_handlers_select_option_and_switch_photo(shop):
         assert cart.lines[0].selected_option == "Синий"
 
     asyncio.run(run())
+
+
+def _priced_option_product(repo):
+    category = repo.categories()[0]
+    return repo.create_product(
+        category_id=category.id,
+        title="Выпрямитель с кейсом",
+        description="Два варианта комплектации",
+        price_kopecks=499_900,
+        discount_percent=0,
+        stock=5,
+        photo_file_id=None,
+        colors_note="Чёрный, медный",
+        option_kind="variant",
+        option_choices=["С кейсом", "Без кейса"],
+        option_prices={"С кейсом": 599_900, "Без кейса": 499_900},
+        photo_paths=[PHOTO_1, PHOTO_2],
+    )
+
+
+def test_priced_options_change_cart_and_order_price(shop):
+    repo, service, settings, _db = shop
+    product = _priced_option_product(repo)
+
+    assert product.has_option_prices
+    assert product.has_price
+    assert product.min_base_price_kopecks == 499_900
+    assert product.min_unit_price == 499_900
+    assert product.base_price_for("С кейсом") == 599_900
+    assert product.unit_price_for("С кейсом") == 599_900
+    assert product.base_price_for("Без кейса") == 499_900
+
+    with pytest.raises(CartError):
+        repo.add_to_cart(1, product.id, 1)
+
+    repo.add_to_cart(1, product.id, 1, selected_option="С кейсом")
+    cart = service.get_cart(1)
+    line = cart.lines[0]
+    assert line.selected_option == "С кейсом"
+    assert line.base_price == 599_900
+    assert line.unit_price == 599_900
+    assert line.subtotal == 599_900
+    assert line.total == 599_900
+    assert cart.goods_total == 599_900
+
+    repo.save_consent(1, settings.consent_version)
+    order, created, _token = service.create_order(
+        user_id=1,
+        chat_id=1001,
+        topic_id=None,
+        username="buyer1",
+        data={
+            "customer": {
+                "name": "Иван Петров",
+                "phone": "+7 912 345-67-89",
+                "city": "Москва",
+                "address": "ул. Ленина, д. 1",
+                "delivery": "cdek",
+                "comment": "",
+            },
+            "checkout_token": "priced-option-order",
+        },
+    )
+    assert created is True
+    assert order.total_kopecks == 599_900
+    item = repo.get_order_items(order.id)[0]
+    assert item.selected_option == "С кейсом"
+    assert item.price_kopecks == 599_900
+    assert item.unit_price_kopecks == 599_900
+    assert item.line_total_kopecks == 599_900
+
+
+def test_priced_options_screen_shows_prices_and_cart_uses_selection(shop):
+    repo, service, _settings, _db = shop
+    product = _priced_option_product(repo)
+
+    screen = ui.product_screen(product, 1, 0, "catalog:1")
+    labels = [button.text for row in screen.buttons for button in row]
+    assert "С кейсом — 5 999 ₽" in labels
+    assert "Без кейса — 4 999 ₽" in labels
+    assert "Цена: от 4 999 ₽" in screen.plain_text()
+    assert "Доступные цвета: Чёрный, медный" in screen.plain_text()
+
+    selected = ui.product_screen(
+        product,
+        1,
+        0,
+        "catalog:1",
+        selected_option="С кейсом",
+    )
+    selected_labels = [button.text for row in selected.buttons for button in row]
+    assert "add:%s" % product.id in [
+        button.callback_data
+        for row in selected.buttons
+        for button in row
+        if button.callback_data
+    ]
+    assert any("С кейсом — 5 999 ₽" == label for label in selected_labels)
+    assert "Цена: 5 999 ₽" in selected.plain_text()
+    assert "Выбрано: С кейсом" in selected.plain_text()
+
+    repo.add_to_cart(1, product.id, 1, selected_option="С кейсом")
+    cart_screen = ui.cart_screen(service.get_cart(1), 1)
+    assert "5 999 ₽" in cart_screen.plain_text()
+
+
+def test_import_parses_simple_price_variants_and_keeps_complex_grid():
+    from scripts.import_catalog import parse_price_variants, price_kopecks
+
+    text = "С кейсом: 5 999 ₽\nБез кейса: 4 999 ₽"
+    expected = {"С кейсом": 599_900, "Без кейса": 499_900}
+    assert parse_price_variants(text) == expected
+    price, variants, note = price_kopecks(text)
+    assert price == 499_900
+    assert variants == expected
+    assert note == ""
+
+    complex_grid = (
+        "За штуку: 1 шт. / от 5 шт.\n\n"
+        "iPhone, обычное: 250 / 200 ₽\n"
+        "* Цену от 5 шт. сверить"
+    )
+    assert parse_price_variants(complex_grid) == {}
+    price, variants, note = price_kopecks(complex_grid)
+    assert price == 0
+    assert variants == {}
+    assert note == complex_grid
 
 
 def test_photo_cache_uses_local_paths(shop, tmp_path):

@@ -299,7 +299,7 @@ def _render_card(
     )
     y += 10
 
-    if product.price_kopecks <= 0:
+    if not product.has_price:
         y = _draw_wrapped(
             draw,
             "Цена по запросу",
@@ -322,16 +322,22 @@ def _render_card(
             28,
         )
     else:
-        if product.discount_percent > 0:
-            old_font = _font(23)
-            old_text = format_rub(product.price_kopecks)
-            end_x = _draw_strike(draw, (x, y + 4), old_text, old_font)
-            discount = f"  −{product.discount_percent}%"
-            draw.text((end_x, y + 4), discount, font=old_font, fill=ACCENT)
-            y += 32
+        if product.has_option_prices:
+            price_text = f"от {format_rub(product.min_unit_price)}"
+            if product.discount_percent > 0:
+                price_text += f"  −{product.discount_percent}%"
+        else:
+            if product.discount_percent > 0:
+                old_font = _font(23)
+                old_text = format_rub(product.price_kopecks)
+                end_x = _draw_strike(draw, (x, y + 4), old_text, old_font)
+                discount = f"  −{product.discount_percent}%"
+                draw.text((end_x, y + 4), discount, font=old_font, fill=ACCENT)
+                y += 32
+            price_text = format_rub(product.unit_price)
         y = _draw_wrapped(
             draw,
-            format_rub(product.unit_price),
+            price_text,
             (x, y),
             _font(32, bold=True),
             TEXT,
