@@ -317,8 +317,8 @@ def _order_items_table(
 
 
 _ORDER_STATUS_HINTS: dict[str, str] = {
-    OrderStatus.AWAITING_PAYMENT.value: "Переведите сумму заказа и нажмите «Я оплатил».",
-    OrderStatus.AWAITING_CONFIRMATION.value: "Оплата на проверке. Продавец скоро подтвердит заказ.",
+    OrderStatus.AWAITING_PAYMENT.value: "Переведите сумму заказа, нажмите «Я оплатил» и пришлите скрин оплаты.",
+    OrderStatus.AWAITING_CONFIRMATION.value: "Скрин оплаты получен. Продавец скоро подтвердит заказ.",
     OrderStatus.PAYMENT_FAILED.value: "Оплата не подтверждена. Проверьте перевод или свяжитесь с продавцом.",
     OrderStatus.CONFIRMED.value: "Заказ подтверждён. Скоро начнём собирать.",
     OrderStatus.ASSEMBLING.value: "Заказ собирается.",
@@ -360,7 +360,8 @@ def order_greeting(order: Order, settings: Settings) -> str:
     moment = datetime.fromtimestamp(order.created_at, tz=tz(settings.timezone))
     parts: list[str] = []
     if order.birthday and moment.strftime("%d.%m") == order.birthday:
-        name = order.customer_name.split()[0] if order.customer_name else ""
+        name_parts = order.customer_name.split()
+        name = name_parts[1] if len(name_parts) >= 3 else (name_parts[0] if name_parts else "")
         address = f"{name}, " if name else ""
         parts.append(
             f"🎂 {address}с днём рождения! "
@@ -408,7 +409,7 @@ def _totals_table(
 
 def _customer_table(customer: Customer, *, with_comment: bool = True) -> InputRichBlockTable:
     rows = [
-        ["Имя", customer.name or "—"],
+        ["ФИО", customer.name or "—"],
         ["Телефон", format_phone(customer.phone) if customer.phone else "—"],
         ["День рождения", customer.birthday or "—"],
         ["Город", customer.city or "—"],
@@ -935,7 +936,11 @@ def consent_screen(settings: Settings) -> Screen:
 
 
 _CHECKOUT_PROMPTS = {
-    "name": ("Как вас зовут?", "Напишите имя и фамилию. Например: Иван Петров."),
+    "name": (
+        "ФИО получателя",
+        "Укажите ФИО получателя полностью: фамилия, имя и отчество. "
+        "Например: Иванов Иван Иванович.",
+    ),
     "phone": ("Телефон для связи", f"Введите номер. Например: {phone_example()}."),
     "city": ("Город", "Введите город доставки."),
     "address": ("Адрес", "Улица, дом, квартира или адрес пункта выдачи."),
@@ -1101,7 +1106,7 @@ def summary_screen(
         f"{esc(delivery_text)}"
     )
     fallback.append(f"<b>Итого: {esc(format_rub(summary.totals.total))}</b>")
-    fallback.append(f"Имя: {esc(customer.name)}")
+    fallback.append(f"ФИО получателя: {esc(customer.name)}")
     fallback.append(f"Телефон: {esc(format_phone(customer.phone))}")
     fallback.append(f"Город: {esc(customer.city)}")
     fallback.append(f"Адрес: {esc(customer.address)}")
@@ -1119,7 +1124,7 @@ def edit_menu_screen(customer: Customer) -> Screen:
         _customer_table(customer),
     ]
     buttons = [
-        [cb("Имя", "co:edit:name"), cb("Телефон", "co:edit:phone")],
+        [cb("ФИО", "co:edit:name"), cb("Телефон", "co:edit:phone")],
         [cb("Город", "co:edit:city"), cb("Адрес", "co:edit:address")],
         [cb("Доставка", "co:edit:delivery"), cb("Комментарий", "co:edit:comment")],
         [cb("Назад к заказу", "co:summary")],
@@ -1144,10 +1149,22 @@ def _payment_blocks(settings: Settings, order: Order) -> list[Any]:
         details.append(paragraph(["Телефон: ", code(settings.payment_phone)]))
     details.append(paragraph(["Сумма: ", bold(format_rub(order.total_kopecks))]))
     details.append(paragraph(["Номер заказа: ", bold(order.public_number)]))
+    if order.payer_full_name:
+        details.append(paragraph(["Плательщик: ", bold(order.payer_full_name)]))
+        details.append(
+            paragraph(
+                "ФИО плательщика: "
+                + (
+                    "совпадает с получателем."
+                    if order.payer_matches_recipient
+                    else "другое лицо."
+                )
+            )
+        )
     details.append(
         paragraph(
             "В комментарии к переводу укажите номер заказа. "
-            "После перевода нажмите «Я оплатил»."
+            "После перевода нажмите «Я оплатил» и пришлите скрин оплаты."
         )
     )
     if not settings.payment_configured():
@@ -1184,7 +1201,7 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
     if kind == "payment_failed":
         blocks.append(
             paragraph(
-                "Оплата пока не найдена. Проверьте перевод и пришлите чек "
+                "Оплата пока не найдена. Проверьте перевод и пришлите скрин оплаты "
                 "или напишите продавцу."
             )
         )
@@ -1205,7 +1222,7 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
     buttons: list[list[Btn]] = []
     if kind in {"awaiting_payment", "payment_failed"}:
         buttons.append([cb("Я оплатил", f"pay:{order.id}", "success")])
-        buttons.append([cb("Приложить чек", f"receipt:{order.id}")])
+        buttons.append([cb("Приложить скрин оплаты", f"receipt:{order.id}")])
     if kind == "cancelled":
         buttons.append([cb("Оформить заново", "menu", "primary")])
     if settings.payment_card:
@@ -1240,52 +1257,140 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
+def payment_payer_screen(order: Order, *, error: str | None = None) -> Screen:
+    blocks: list[Any] = [
+        heading(f"Подтверждение оплаты {order.public_number}"),
+        paragraph(
+            "Укажите, совпадает ли ФИО плательщика с ФИО получателя. "
+            "Это нужно, чтобы продавец смог найти перевод в банке."
+        ),
+        paragraph(f"Заказ: {order.public_number}"),
+        paragraph(f"Сумма: {format_rub(order.total_kopecks)}"),
+        paragraph(f"ФИО получателя: {order.customer_name}"),
+    ]
+    if error:
+        blocks.append(paragraph(bold(error)))
+    buttons = [
+        [cb("ФИО совпадает с получателем", f"pay:self:{order.id}", "primary")],
+        [cb("Оплачивает другое лицо", f"pay:other:{order.id}")],
+        [cb("Назад", f"order:open:{order.id}")],
+    ]
+    fallback = [
+        f"<b>Подтверждение оплаты {esc(order.public_number)}</b>",
+        "Укажите, совпадает ли ФИО плательщика с ФИО получателя.",
+        f"Сумма: {esc(format_rub(order.total_kopecks))}",
+        f"ФИО получателя: {esc(order.customer_name)}",
+    ]
+    if error:
+        fallback.append(esc(error))
+    return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
+
+
+def payer_name_prompt(order: Order, *, error: str | None = None) -> Screen:
+    blocks: list[Any] = [
+        heading("ФИО плательщика"),
+        paragraph(
+            "Введите ФИО того, кто перевёл оплату, как оно указано в банке: "
+            "фамилия, имя и отчество. Например: Петров Пётр Петрович."
+        ),
+        paragraph(f"Заказ: {order.public_number}"),
+        paragraph(f"Сумма: {format_rub(order.total_kopecks)}"),
+        paragraph(f"ФИО получателя: {order.customer_name}"),
+    ]
+    if error:
+        blocks.append(paragraph(bold(error)))
+    fallback = [
+        "<b>ФИО плательщика</b>",
+        "Введите ФИО плательщика полностью: фамилия, имя и отчество.",
+        f"Заказ: {esc(order.public_number)}",
+        f"Сумма: {esc(format_rub(order.total_kopecks))}",
+        f"ФИО получателя: {esc(order.customer_name)}",
+    ]
+    if error:
+        fallback.append(esc(error))
+    return Screen(
+        blocks=blocks,
+        buttons=[
+            [cb("Назад", f"pay:{order.id}"), cb("К заказу", f"order:open:{order.id}")]
+        ],
+        fallback="\n".join(fallback),
+    )
+
+
 def pending_screen(order: Order) -> Screen:
     blocks: list[Any] = [
         heading("Ожидает проверки оплаты"),
         paragraph(
-            "Мы получили отметку об оплате. Продавец проверит поступление вручную "
+            "Скрин оплаты получен. Продавец проверит поступление вручную "
             "и подтвердит заказ."
         ),
         paragraph(f"Заказ: {order.public_number}"),
         paragraph(f"Сумма: {format_rub(order.total_kopecks)}"),
         paragraph(f"Статус: {order.status_label}"),
     ]
+    fallback = [
+        "<b>Ожидает проверки оплаты</b>",
+        f"Заказ: {esc(order.public_number)}",
+        f"Сумма: {esc(format_rub(order.total_kopecks))}",
+        "Скрин оплаты получен. Продавец проверит поступление вручную.",
+    ]
+    if order.payer_full_name:
+        payer_note = (
+            "совпадает с получателем"
+            if order.payer_matches_recipient
+            else "другое лицо"
+        )
+        blocks.append(paragraph(f"Плательщик: {order.payer_full_name}"))
+        blocks.append(paragraph(f"ФИО плательщика: {payer_note}."))
+        fallback.append(f"Плательщик: {esc(order.payer_full_name)}")
+        fallback.append(f"ФИО плательщика: {payer_note}.")
     buttons = [
-        [cb("Приложить чек", f"receipt:{order.id}")],
+        [cb("Заменить скрин оплаты", f"receipt:{order.id}")],
         [cb("Мои заказы", "orders:1")],
     ]
-    return Screen(
-        blocks=blocks,
-        buttons=buttons,
-        fallback=(
-            "<b>Ожидает проверки оплаты</b>\n"
-            f"Заказ: {esc(order.public_number)}\n"
-            f"Сумма: {esc(format_rub(order.total_kopecks))}\n"
-            "Продавец проверит поступление вручную."
-        ),
-    )
+    return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
 def receipt_prompt(order: Order, *, error: str | None = None) -> Screen:
     blocks: list[Any] = [
-        heading("Пришлите чек"),
+        heading(f"Скрин оплаты по заказу {order.public_number}"),
         paragraph(
-            "Отправьте фото чека или PDF-файл. Это необязательно, "
-            "но поможет продавцу быстрее проверить оплату."
+            "Пришлите скрин перевода или чека именно по этому заказу. "
+            "Без скрина оплата не будет передана на проверку."
         ),
         paragraph(f"Заказ: {order.public_number}"),
+        paragraph(f"Сумма: {format_rub(order.total_kopecks)}"),
     ]
+    fallback = [
+        f"<b>Скрин оплаты по заказу {esc(order.public_number)}</b>",
+        "Пришлите скрин перевода или чека именно по этому заказу. "
+        "Без скрина оплата не будет передана на проверку.",
+        f"Заказ: {esc(order.public_number)}",
+        f"Сумма: {esc(format_rub(order.total_kopecks))}",
+    ]
+    if order.payer_full_name:
+        payer_note = (
+            "совпадает с получателем"
+            if order.payer_matches_recipient
+            else "другое лицо"
+        )
+        blocks.append(paragraph(f"Плательщик: {order.payer_full_name}"))
+        blocks.append(paragraph(f"ФИО плательщика: {payer_note}."))
+        fallback.append(f"Плательщик: {esc(order.payer_full_name)}")
+        fallback.append(f"ФИО плательщика: {payer_note}.")
+    blocks.append(
+        paragraph("В назначении платежа желательно указать номер заказа. Отправьте фото или файл.")
+    )
+    fallback.append(
+        "В назначении платежа желательно указать номер заказа. Отправьте фото или файл."
+    )
     if error:
         blocks.append(paragraph(bold(error)))
+        fallback.append(esc(error))
     return Screen(
         blocks=blocks,
-        buttons=[[cb("Назад", f"order:open:{order.id}")]],
-        fallback=(
-            "<b>Пришлите чек</b>\n"
-            "Отправьте фото или PDF. Это необязательно.\n"
-            f"Заказ: {esc(order.public_number)}"
-        ),
+        buttons=[[cb("Назад к заказу", f"order:open:{order.id}")]],
+        fallback="\n".join(fallback),
     )
 
 
@@ -1432,7 +1537,7 @@ def order_detail_screen(
             ["Поле", "Данные"],
             [
                 ["Способ доставки", order.delivery_label],
-                ["Имя", order.customer_name],
+                ["ФИО получателя", order.customer_name],
                 ["Телефон", format_phone(order.phone)],
                 ["День рождения", order.birthday or "—"],
                 ["Город", order.city],
@@ -1453,7 +1558,7 @@ def order_detail_screen(
         OrderStatus.AWAITING_CONFIRMATION.value,
         OrderStatus.PAYMENT_FAILED.value,
     }:
-        buttons.append([cb("Приложить чек", f"receipt:{order.id}")])
+        buttons.append([cb("Приложить скрин оплаты", f"receipt:{order.id}")])
     row: list[Btn] = [cb("Мои заказы", "orders:1")]
     contact = settings.owner_contact_url()
     if contact:
@@ -1605,7 +1710,7 @@ def owner_order_screen(
         table(
             ["Покупатель", "Данные"],
             [
-                ["Имя", order.customer_name],
+                ["ФИО получателя", order.customer_name],
                 ["Телефон", format_phone(order.phone)],
                 ["День рождения", order.birthday or "—"],
                 ["Username", username_text(order.username)],
@@ -1615,7 +1720,20 @@ def owner_order_screen(
                 ["Доставка", order.delivery_label],
                 ["Комментарий", order.comment or "—"],
                 ["Согласие", fmt_dt(order.consent_at, settings.timezone) if order.consent_at else "—"],
-                ["Чек", "приложен" if order.receipt_file_id else "нет"],
+                [
+                    "ФИО плательщика",
+                    (
+                        order.payer_full_name
+                        + (
+                            " (совпадает с получателем)"
+                            if order.payer_matches_recipient
+                            else " (другое лицо)"
+                        )
+                        if order.payer_full_name
+                        else "—"
+                    ),
+                ],
+                ["Скрин оплаты", "получен" if order.receipt_file_id else "нет"],
             ],
             ["left", "left"],
         )
@@ -1640,6 +1758,8 @@ def owner_order_screen(
         buttons.append([cb("Получен", f"owner:delivered:{order.id}", "success")])
     elif status == OrderStatus.AWAITING_PAYMENT.value:
         buttons.append([cb("Отменить заказ", f"owner:cancel:{order.id}", "danger")])
+    if order.receipt_file_id:
+        buttons.append([cb("Показать скрин оплаты", f"owner:receipt:{order.id}")])
     contact = settings.owner_contact_url_for_user(order.user_id, order.username)
     if contact:
         buttons.append([link("Связаться с покупателем", contact)])
@@ -1651,7 +1771,16 @@ def owner_order_screen(
         f"<b>Заказ {esc(order.public_number)}</b>",
         f"Статус: {esc(order.status_label)}",
         f"Сумма: {esc(format_rub(order.total_kopecks))}",
-        f"Имя: {esc(order.customer_name)}",
+        f"ФИО получателя: {esc(order.customer_name)}",
+        f"ФИО плательщика: {esc(order.payer_full_name or '—')}"
+        + (
+            " (совпадает с получателем)"
+            if order.payer_matches_recipient
+            else " (другое лицо)"
+            if order.payer_full_name
+            else ""
+        ),
+        f"Скрин оплаты: {'получен' if order.receipt_file_id else 'нет'}",
         f"Телефон: {esc(format_phone(order.phone))}",
         f"Город: {esc(order.city)}",
         f"Адрес: {esc(order.address)}",

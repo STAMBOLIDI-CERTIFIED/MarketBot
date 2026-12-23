@@ -8,7 +8,7 @@ from shopbot.repository import Repository
 from shopbot.services import ShopService
 
 CUSTOMER = {
-    "name": "Иван Петров",
+    "name": "Иванов Иван Иванович",
     "phone": "+7 912 345-67-89",
     "city": "Москва",
     "address": "ул. Ленина, д. 1, кв. 2",

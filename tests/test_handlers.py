@@ -11,6 +11,7 @@ from shopbot import reports, ui
 from shopbot.handlers import BotHandlers, Ctx
 from shopbot.models import OrderStatus
 from shopbot.money import format_rub
+from shopbot.renderer import Renderer
 
 
 class FakeMessage:
@@ -38,6 +39,7 @@ class FakeRenderer:
         self.owner_notices: list[ui.Screen] = []
         self.buyer_notices: list[tuple[object, ui.Screen]] = []
         self.documents: list[tuple[str, bytes, str]] = []
+        self.receipts: list[tuple[object, str, str]] = []
 
     async def send_screen(self, chat_id, topic_id, screen):
         self.message_id += 1
@@ -62,6 +64,7 @@ class FakeRenderer:
         return FakeMessage(self.message_id + 1)
 
     async def forward_receipt(self, order, file_id, file_type):
+        self.receipts.append((order, file_id, file_type))
         return True
 
     async def send_owner_document(self, filename, content, caption):
@@ -73,7 +76,7 @@ def buyer_ctx(user_id: int = 1) -> Ctx:
     return Ctx(
         user_id=user_id,
         username=f"buyer{user_id}",
-        full_name="Иван Петров",
+        full_name="Иванов Иван Иванович",
         chat_id=1000 + user_id,
         chat_type="private",
         topic_id=None,
@@ -147,7 +150,7 @@ def test_text_input_replaces_previous_bot_message(shop):
         await handlers._route(ctx, "consent:yes")
 
         ctx.message_id = None
-        await handlers._on_text(ctx, "Иван Петров")
+        await handlers._on_text(ctx, "Иванов Иван Иванович")
 
         assert renderer.deleted == [(ctx.chat_id, first_id)]
         assert repo.get_session(ctx.user_id).message_id == renderer.message_id
@@ -170,7 +173,7 @@ def test_checkout_without_telegram_birthday_skips_birthday_greeting_data(shop):
         await handlers._route(ctx, "consent:yes")
 
         ctx.message_id = None
-        await handlers._on_text(ctx, "Иван Петров")
+        await handlers._on_text(ctx, "Иванов Иван Иванович")
         await handlers._on_text(ctx, "+7 912 345-67-89")
         await handlers._on_text(ctx, "Москва")
         await handlers._on_text(ctx, "ул. Ленина, д. 1")
@@ -213,7 +216,7 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
         assert handlers._state(ctx) == "checkout_name"
 
         ctx.message_id = None
-        await handlers._on_text(ctx, "Иван Петров")
+        await handlers._on_text(ctx, "Иванов Иван Иванович")
         assert handlers._state(ctx) == "checkout_phone"
 
         await handlers._on_text(ctx, "+7 912 345-67-89")
@@ -248,8 +251,38 @@ def test_buyer_checkout_and_owner_fulfillment(shop):
 
         ctx.message_id = renderer.message_id
         await handlers._route(ctx, f"pay:{order.id}")
-        assert service.get_order_view(order.id)[0].status == OrderStatus.AWAITING_CONFIRMATION.value
-        assert len(renderer.owner_notices) == 1
+        assert handlers._state(ctx) == "payment_payer"
+        assert service.get_order_view(order.id)[0].status == OrderStatus.AWAITING_PAYMENT.value
+
+        ctx.message_id = renderer.message_id
+        await handlers._route(ctx, f"pay:self:{order.id}")
+        assert handlers._state(ctx) == "receipt"
+        order = service.get_order_view(order.id)[0]
+        assert order.status == OrderStatus.AWAITING_PAYMENT.value
+        assert order.payer_full_name == "Иванов Иван Иванович"
+        assert order.payer_matches_recipient is True
+
+        ctx.message_id = None
+        await handlers._on_text(ctx, "готово")
+        assert handlers._state(ctx) == "receipt"
+        assert "Нужно приложить скрин оплаты" in renderer.sent[-1][2].plain_text()
+        assert service.get_order_view(order.id)[0].status == OrderStatus.AWAITING_PAYMENT.value
+
+        ctx.message_id = None
+        await handlers._on_media(
+            ctx,
+            SimpleNamespace(
+                photo=[SimpleNamespace(file_id="receipt-1")],
+                document=None,
+            ),
+        )
+        order = service.get_order_view(order.id)[0]
+        assert order.status == OrderStatus.AWAITING_CONFIRMATION.value
+        assert order.receipt_file_id == "receipt-1"
+        assert handlers._state(ctx) == "awaiting_payment"
+        assert len(renderer.receipts) == 1
+        assert renderer.receipts[-1][0].public_number == order.public_number
+        assert renderer.receipts[-1][1:] == ("receipt-1", "photo")
         assert any(
             chat_id == 999 and message_id == owner_message_id
             for chat_id, message_id, _screen in renderer.edited
@@ -490,9 +523,9 @@ def test_channel_dm_uses_topic_user_and_continues_checkout(shop):
         assert handlers._state(ctx) == "checkout_name"
 
         ctx.message_id = None
-        await handlers._on_text(ctx, "Иван Петров")
+        await handlers._on_text(ctx, "Иванов Иван Иванович")
         assert handlers._state(ctx) == "checkout_phone"
-        assert repo.get_session(customer.id).data["customer"]["name"] == "Иван Петров"
+        assert repo.get_session(customer.id).data["customer"]["name"] == "Иванов Иван Иванович"
 
     asyncio.run(run())
 
@@ -598,3 +631,135 @@ def test_catalog_paginates_six_products_and_keeps_page_on_back(shop):
         assert "catalog:2" in product_callbacks
 
     asyncio.run(run())
+
+
+def test_payment_for_another_person_requires_fio_and_screenshot(shop, make_order):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    order, _product, _created = make_order()
+    ctx = buyer_ctx()
+
+    async def run():
+        await handlers._route(ctx, f"pay:{order.id}")
+        assert handlers._state(ctx) == "payment_payer"
+        payer_screen = renderer.sent[-1][2]
+        callbacks = [
+            button.callback_data for row in payer_screen.buttons for button in row
+        ]
+        assert f"pay:self:{order.id}" in callbacks
+        assert f"pay:other:{order.id}" in callbacks
+        assert "ФИО получателя: Иванов Иван Иванович" in payer_screen.plain_text()
+
+        await handlers._on_media(
+            ctx,
+            SimpleNamespace(
+                photo=[SimpleNamespace(file_id="too-early")],
+                document=None,
+            ),
+        )
+        assert handlers._state(ctx) == "payment_payer"
+        assert "Сначала выберите вариант" in renderer.sent[-1][2].plain_text()
+        current = service.get_order_view(order.id)[0]
+        assert current.status == OrderStatus.AWAITING_PAYMENT.value
+        assert current.receipt_file_id is None
+
+        await handlers._route(ctx, f"pay:other:{order.id}")
+        assert handlers._state(ctx) == "payment_payer_name"
+        current = service.get_order_view(order.id)[0]
+        assert current.payer_full_name == ""
+
+        await handlers._on_text(ctx, "Петров Пётр")
+        assert handlers._state(ctx) == "payment_payer_name"
+        assert "Укажите ФИО полностью" in renderer.sent[-1][2].plain_text()
+        assert service.get_order_view(order.id)[0].payer_full_name == ""
+
+        await handlers._on_text(ctx, "Петров Пётр Петрович")
+        assert handlers._state(ctx) == "receipt"
+        current = service.get_order_view(order.id)[0]
+        assert current.status == OrderStatus.AWAITING_PAYMENT.value
+        assert current.payer_full_name == "Петров Пётр Петрович"
+        assert current.payer_matches_recipient is False
+        receipt_text = renderer.sent[-1][2].plain_text()
+        assert current.public_number in receipt_text
+        assert "Плательщик: Петров Пётр Петрович" in receipt_text
+        assert "другое лицо" in receipt_text
+
+        await handlers._on_text(ctx, "скрин позже")
+        assert service.get_order_view(order.id)[0].status == OrderStatus.AWAITING_PAYMENT.value
+        assert "Нужно приложить скрин оплаты" in renderer.sent[-1][2].plain_text()
+
+        await handlers._on_media(
+            ctx,
+            SimpleNamespace(
+                photo=None,
+                document=SimpleNamespace(file_id="receipt-other"),
+            ),
+        )
+        current = service.get_order_view(order.id)[0]
+        assert current.status == OrderStatus.AWAITING_CONFIRMATION.value
+        assert current.receipt_file_id == "receipt-other"
+        assert current.receipt_type == "document"
+        assert handlers._state(ctx) == "awaiting_payment"
+        assert len(renderer.receipts) == 1
+        forwarded = renderer.receipts[-1][0]
+        assert forwarded.public_number == current.public_number
+        assert forwarded.payer_full_name == "Петров Пётр Петрович"
+        assert renderer.receipts[-1][1:] == ("receipt-other", "document")
+
+        owner = owner_ctx(999)
+        await handlers._route(owner, f"owner:receipt:{order.id}")
+        assert len(renderer.receipts) == 2
+        assert renderer.receipts[-1][0].public_number == current.public_number
+        assert renderer.receipts[-1][1:] == ("receipt-other", "document")
+
+        owner_card = ui.owner_order_screen(
+            settings, current, repo.get_order_items(order.id)
+        )
+        card_text = owner_card.plain_text()
+        assert "Петров Пётр Петрович (другое лицо)" in card_text
+        assert "Скрин оплаты" in card_text
+        card_callbacks = [
+            button.callback_data for row in owner_card.buttons for button in row
+        ]
+        assert f"owner:receipt:{order.id}" in card_callbacks
+
+    asyncio.run(run())
+
+
+def test_forward_receipt_caption_identifies_order_and_payer(shop, make_order):
+    _repo, service, settings, _db = shop
+    settings.owner_id = 999
+    order, _product, _created = make_order()
+    order = service.set_payment_payer(
+        order.id,
+        order.user_id,
+        payer_full_name="Петров Пётр Петрович",
+        matches_recipient=False,
+    )
+    calls: list[tuple[str, dict]] = []
+
+    class Bot:
+        async def send_photo(self, **kwargs):
+            calls.append(("photo", kwargs))
+
+        async def send_document(self, **kwargs):
+            calls.append(("document", kwargs))
+
+    renderer = Renderer(Bot(), settings)
+
+    async def run():
+        assert await renderer.forward_receipt(order, "file-1", "photo") is True
+
+    asyncio.run(run())
+    kind, kwargs = calls[0]
+    caption = kwargs["caption"]
+    assert kind == "photo"
+    assert kwargs["chat_id"] == 999
+    assert kwargs["photo"] == "file-1"
+    assert f"Скрин оплаты по заказу {order.public_number}" in caption
+    assert f"Сумма: {format_rub(order.total_kopecks)}" in caption
+    assert "Плательщик: Петров Пётр Петрович (другое лицо)" in caption
+    assert f"Получатель: {order.customer_name}" in caption
+    assert f"Телефон: {order.phone}" in caption

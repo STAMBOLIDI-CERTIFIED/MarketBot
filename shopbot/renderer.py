@@ -15,6 +15,7 @@ from aiogram.types import BufferedInputFile, Message
 
 from .config import Settings
 from .models import Order
+from .money import format_rub
 from .ui import Screen
 
 logger = logging.getLogger(__name__)
@@ -221,7 +222,22 @@ class Renderer:
     async def forward_receipt(self, order: Order, file_id: str, file_type: str) -> bool:
         if not self.settings.owner_id:
             return False
-        caption = f"Чек по заказу {order.public_number}"
+        payer = order.payer_full_name or "не указан"
+        if order.payer_full_name:
+            payer += (
+                " (ФИО совпадает с получателем)"
+                if order.payer_matches_recipient
+                else " (другое лицо)"
+            )
+        caption = "\n".join(
+            [
+                f"Скрин оплаты по заказу {order.public_number}",
+                f"Сумма: {format_rub(order.total_kopecks)}",
+                f"Плательщик: {payer}",
+                f"Получатель: {order.customer_name}",
+                f"Телефон: {order.phone}",
+            ]
+        )
         try:
             if file_type == "photo":
                 await self.bot.send_photo(

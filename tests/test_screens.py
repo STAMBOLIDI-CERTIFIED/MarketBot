@@ -26,7 +26,7 @@ def test_all_screens_serialize(shop, make_order):
     product = products[0]
     customer = Customer.from_dict(
         {
-            "name": "Иван Петров",
+            "name": "Иванов Иван Иванович",
             "phone": "+79123456789",
             "city": "Москва",
             "address": "ул. Ленина, д. 1",
@@ -40,6 +40,11 @@ def test_all_screens_serialize(shop, make_order):
     cart = service.get_cart(2)
     summary = service.summary(2, "cdek")
     items = repo.get_order_items(order.id)
+    paid_order = replace(
+        order,
+        payer_full_name="Петров Пётр Петрович",
+        payer_matches_recipient=False,
+    )
 
     screens = {
         "menu": ui.menu_screen(
@@ -59,13 +64,18 @@ def test_all_screens_serialize(shop, make_order):
         "edit_menu": ui.edit_menu_screen(customer),
         "summary": ui.summary_screen(settings, summary, customer),
         "payment": ui.payment_screen(settings, order),
+        "payment_payer": ui.payment_payer_screen(order),
+        "payer_name": ui.payer_name_prompt(order),
         "pending": ui.pending_screen(order),
+        "pending_paid": ui.pending_screen(paid_order),
         "receipt": ui.receipt_prompt(order),
+        "receipt_paid": ui.receipt_prompt(paid_order),
         "orders": ui.orders_screen([order], 1, 1, settings),
         "order": ui.order_detail_screen(settings, order, items),
         "status": ui.status_notification_screen(settings, order, items),
         "help": ui.help_screen(settings),
         "owner": ui.owner_order_screen(settings, order, items),
+        "owner_paid": ui.owner_order_screen(settings, paid_order, items),
         "admin_menu": ui.admin_menu_screen(
             {OrderStatus.AWAITING_PAYMENT.value: 1}, 3
         ),
@@ -226,7 +236,7 @@ def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
     ]
     assert f"receipt:{order.id}" in awaiting_callbacks
     assert f"pay:{order.id}" not in awaiting_callbacks
-    assert "Оплата на проверке" in awaiting_screen.plain_text()
+    assert "Скрин оплаты получен" in awaiting_screen.plain_text()
 
     cancelled = replace(
         order,
@@ -238,9 +248,54 @@ def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
     assert "Отменено продавцом" in cancelled_screen.plain_text()
 
 
+def test_payment_screens_ask_payer_and_identify_receipt_order(shop, make_order):
+    repo, _service, settings, _db = shop
+    order, _product, _ = make_order()
+    items = repo.get_order_items(order.id)
+
+    payer_screen = ui.payment_payer_screen(order)
+    payer_callbacks = [
+        button.callback_data for row in payer_screen.buttons for button in row
+    ]
+    assert f"pay:self:{order.id}" in payer_callbacks
+    assert f"pay:other:{order.id}" in payer_callbacks
+    assert order.public_number in payer_screen.plain_text()
+    assert "ФИО получателя: Иванов Иван Иванович" in payer_screen.plain_text()
+
+    name_screen = ui.payer_name_prompt(order)
+    assert "фамилия, имя и отчество" in name_screen.plain_text()
+    assert order.public_number in name_screen.plain_text()
+
+    paid_order = replace(
+        order,
+        payer_full_name="Петров Пётр Петрович",
+        payer_matches_recipient=False,
+        receipt_file_id="receipt-1",
+        receipt_type="photo",
+    )
+    receipt_text = ui.receipt_prompt(paid_order).plain_text()
+    assert f"Скрин оплаты по заказу {paid_order.public_number}" in receipt_text
+    assert "Плательщик: Петров Пётр Петрович" in receipt_text
+    assert "другое лицо" in receipt_text
+    assert "Без скрина оплата не будет передана на проверку" in receipt_text
+
+    same_order = replace(paid_order, payer_matches_recipient=True)
+    assert "совпадает с получателем" in ui.receipt_prompt(same_order).plain_text()
+    assert "совпадает с получателем" in ui.pending_screen(same_order).plain_text()
+
+    owner_screen = ui.owner_order_screen(settings, paid_order, items)
+    owner_text = owner_screen.plain_text()
+    assert "Петров Пётр Петрович (другое лицо)" in owner_text
+    assert "Скрин оплаты" in owner_text
+    owner_callbacks = [
+        button.callback_data for row in owner_screen.buttons for button in row
+    ]
+    assert f"owner:receipt:{order.id}" in owner_callbacks
+
+
 def test_checkout_and_edit_menu_have_no_manual_birthday_step(shop):
     _repo, _service, _settings, _db = shop
-    customer = Customer.from_dict({"name": "Иван Петров"})
+    customer = Customer.from_dict({"name": "Иванов Иван Иванович"})
     comment = ui.checkout_prompt("comment", customer, 1)
     comment_callbacks = [
         button.callback_data for row in comment.buttons for button in row

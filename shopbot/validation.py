@@ -19,8 +19,29 @@ def clean_text(raw: str, field: str, min_len: int, max_len: int) -> str:
     return value
 
 
+_FIO_PART_RE = re.compile(r"^[A-Za-zА-Яа-яЁё]+(?:[-'][A-Za-zА-Яа-яЁё]+)*$")
+
+
+def validate_fio(raw: str, field: str = "name") -> str:
+    value = one_line(raw or "")
+    if len(value) > 120:
+        raise ValidationError(field, "ФИО длиннее 120 символов.")
+    parts = value.split()
+    if len(parts) != 3 or not all(_FIO_PART_RE.fullmatch(part) for part in parts):
+        raise ValidationError(
+            field,
+            "Укажите ФИО полностью: фамилия, имя и отчество. "
+            "Например: Иванов Иван Иванович.",
+        )
+    return value
+
+
 def validate_name(raw: str) -> str:
-    return clean_text(raw, "name", 2, 80)
+    return validate_fio(raw, "name")
+
+
+def validate_payer_name(raw: str) -> str:
+    return validate_fio(raw, "payer")
 
 
 def validate_city(raw: str) -> str:

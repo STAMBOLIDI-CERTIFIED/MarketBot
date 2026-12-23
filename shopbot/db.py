@@ -34,6 +34,8 @@ MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "orders": (
         ("birthday", "TEXT NOT NULL DEFAULT ''"),
+        ("payer_full_name", "TEXT NOT NULL DEFAULT ''"),
+        ("payer_matches_recipient", "INTEGER NOT NULL DEFAULT 0"),
     ),
 }
 

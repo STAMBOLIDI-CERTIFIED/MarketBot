@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS orders (
     receipt_file_id TEXT,
     receipt_type TEXT,
     receipt_added_at INTEGER,
+    payer_full_name TEXT NOT NULL DEFAULT '',
+    payer_matches_recipient INTEGER NOT NULL DEFAULT 0,
     idempotency_key TEXT NOT NULL UNIQUE,
     owner_message_id INTEGER,
     user_message_id INTEGER,

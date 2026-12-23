@@ -64,3 +64,18 @@ def test_delivery_size_migration_backfills_existing_products(tmp_path):
         ("AirPods 5", "small"),
         ("Наушники AirPods Max", "medium"),
     ]
+
+
+def test_orders_payer_columns_migration():
+    db = Database(":memory:")
+    db.conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+    db._migrate_columns()
+    columns = {
+        row["name"]: row for row in db.fetchall("PRAGMA table_info(orders)")
+    }
+    db.close()
+
+    assert "payer_full_name" in columns
+    assert "payer_matches_recipient" in columns
+    assert columns["payer_full_name"]["dflt_value"] == "''"
+    assert columns["payer_matches_recipient"]["dflt_value"] == "0"

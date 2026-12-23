@@ -134,6 +134,8 @@ class State(str, Enum):
     CHECKOUT_COMMENT = "checkout_comment"
     SUMMARY = "summary"
     AWAITING_PAYMENT = "awaiting_payment"
+    PAYMENT_PAYER = "payment_payer"
+    PAYMENT_PAYER_NAME = "payment_payer_name"
     RECEIPT = "receipt"
     ORDERS = "orders"
     ORDER = "order"
@@ -485,6 +487,8 @@ class Order:
     receipt_file_id: str | None
     receipt_type: str | None
     receipt_added_at: int | None
+    payer_full_name: str
+    payer_matches_recipient: bool
     idempotency_key: str
     owner_message_id: int | None
     user_message_id: int | None
@@ -550,6 +554,16 @@ class Order:
             receipt_file_id=row["receipt_file_id"],
             receipt_type=row["receipt_type"],
             receipt_added_at=row["receipt_added_at"],
+            payer_full_name=(
+                row["payer_full_name"]
+                if "payer_full_name" in row.keys() and row["payer_full_name"]
+                else ""
+            ),
+            payer_matches_recipient=(
+                bool(row["payer_matches_recipient"])
+                if "payer_matches_recipient" in row.keys()
+                else False
+            ),
             idempotency_key=row["idempotency_key"],
             owner_message_id=row["owner_message_id"],
             user_message_id=row["user_message_id"],

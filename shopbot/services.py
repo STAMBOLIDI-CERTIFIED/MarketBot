@@ -23,7 +23,12 @@ from .models import (
 from .money import delivery_total_cost
 from .repository import Repository
 from .utils import now_ts, plural
-from .validation import validate_customer, validate_delivery, validate_track
+from .validation import (
+    validate_customer,
+    validate_delivery,
+    validate_payer_name,
+    validate_track,
+)
 
 
 @dataclass(slots=True)
@@ -165,6 +170,49 @@ class ShopService:
 
     # ---------- user actions ----------
 
+    def set_payment_payer(
+        self,
+        order_id: int,
+        user_id: int,
+        *,
+        payer_full_name: str,
+        matches_recipient: bool,
+    ) -> Order:
+        payer = validate_payer_name(payer_full_name)
+        now = now_ts()
+        expired = False
+        with self.db.transaction():
+            order = self._require_user_order(order_id, user_id)
+            if order.status in {
+                OrderStatus.CONFIRMED.value,
+                OrderStatus.ASSEMBLING.value,
+                OrderStatus.SHIPPED.value,
+                OrderStatus.DELIVERED.value,
+            }:
+                raise OrderError("Заказ уже подтверждён, плательщика изменить нельзя.")
+            if order.status == OrderStatus.CANCELLED.value:
+                raise OrderError("Заказ уже отменён. Оформите новый заказ.")
+            if order.status not in {
+                OrderStatus.AWAITING_PAYMENT.value,
+                OrderStatus.AWAITING_CONFIRMATION.value,
+                OrderStatus.PAYMENT_FAILED.value,
+            }:
+                raise OrderError("Для этого заказа нельзя указать плательщика.")
+            if order.status in ACTIVE_RESERVE_STATUSES and self._is_expired(order, now):
+                self._cancel_expired(order, now)
+                expired = True
+            else:
+                self.repo.set_payment_payer(
+                    order_id,
+                    payer_full_name=payer,
+                    matches_recipient=matches_recipient,
+                    now=now,
+                )
+                result = self._require_order(order_id)
+        if expired:
+            raise OrderError("Время брони истекло. Оформите заказ заново.")
+        return result
+
     def claim_payment(self, order_id: int, user_id: int) -> tuple[Order, bool]:
         now = now_ts()
         expired = False
@@ -223,6 +271,8 @@ class ShopService:
                 OrderStatus.PAYMENT_FAILED.value,
             }:
                 raise OrderError("Чек можно приложить только к неоплаченному заказу.")
+            if not order.payer_full_name:
+                raise OrderError("Сначала укажите ФИО плательщика и пришлите скрин оплаты.")
             if order.status in ACTIVE_RESERVE_STATUSES and self._is_expired(order, now):
                 self._cancel_expired(order, now)
                 expired = True

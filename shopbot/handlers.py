@@ -38,6 +38,7 @@ from .validation import (
     validate_comment,
     validate_discount,
     validate_name,
+    validate_payer_name,
     validate_phone,
     validate_price,
     validate_product_description,
@@ -528,7 +529,7 @@ class BotHandlers:
             await self._show_order(ctx, _int(data.split(":", 3)[2]))
             return
         if data.startswith("pay:"):
-            await self._claim_payment(ctx, _int(data.split(":", 2)[1]))
+            await self._payment_action(ctx, data)
             return
         if data.startswith("receipt:"):
             await self._receipt_prompt(ctx, _int(data.split(":", 2)[1]))
@@ -984,6 +985,12 @@ class BotHandlers:
         if state == State.CHECKOUT_COMMENT.value:
             await self._text_comment(ctx, text, data)
             return
+        if state == State.PAYMENT_PAYER_NAME.value:
+            await self._text_payer_name(ctx, text, data)
+            return
+        if state == State.RECEIPT.value:
+            await self._text_receipt(ctx, data)
+            return
         if state == State.ADMIN_ADD.value:
             await self._admin_add_text(ctx, text, data)
             return
@@ -1095,62 +1102,228 @@ class BotHandlers:
         )
         await self._respond(ctx, screen, State.ORDER.value, {"order_id": order.id})
 
-    async def _claim_payment(self, ctx: Ctx, order_id: int) -> None:
+    async def _payment_action(self, ctx: Ctx, data: str) -> None:
+        parts = data.split(":")
+        if len(parts) == 2:
+            await self._payment_payer_screen(ctx, _int(parts[1]))
+            return
+        if len(parts) == 3 and parts[1] in {"self", "other"}:
+            order_id = _int(parts[2])
+            if parts[1] == "self":
+                await self._choose_payment_payer(ctx, order_id, matches_recipient=True)
+            else:
+                await self._payer_name_prompt(ctx, order_id)
+            return
+        raise CallbackAlert("Кнопка устарела. Откройте меню заново.")
+
+    async def _payment_payer_screen(
+        self,
+        ctx: Ctx,
+        order_id: int,
+        *,
+        error: str | None = None,
+        new: bool = False,
+    ) -> None:
         order = self._user_order(ctx, order_id)
-        try:
-            order, changed = self.service.claim_payment(order_id, ctx.user_id)
-        except OrderError as exc:
-            try:
-                order = self.service.get_order_for_user(order_id, ctx.user_id)
-            except OrderError:
-                raise CallbackAlert(exc.message) from exc
-            if order.status == OrderStatus.CANCELLED.value:
-                await self._respond(
-                    ctx,
-                    ui.payment_screen(self.settings, order, kind="cancelled"),
-                    State.ORDER.value,
-                    {"order_id": order.id},
-                )
-                return
-            raise CallbackAlert(exc.message) from exc
         data = {"order_id": order.id}
+        if order.status == OrderStatus.CANCELLED.value:
+            screen = ui.payment_screen(self.settings, order, kind="cancelled")
+            if new:
+                await self._respond_new(ctx, screen, State.ORDER.value, data)
+            else:
+                await self._respond(ctx, screen, State.ORDER.value, data)
+            return
         if order.status == OrderStatus.AWAITING_CONFIRMATION.value:
-            message_id = await self._respond(
+            await self._respond(
                 ctx,
                 ui.pending_screen(order),
                 State.AWAITING_PAYMENT.value,
                 data,
             )
+            return
+        if order.status not in {
+            OrderStatus.AWAITING_PAYMENT.value,
+            OrderStatus.PAYMENT_FAILED.value,
+        }:
+            raise CallbackAlert("Для этого заказа оплата уже не требуется.")
+        screen = ui.payment_payer_screen(order, error=error)
+        if new:
+            await self._respond_new(ctx, screen, State.PAYMENT_PAYER.value, data)
         else:
-            items = self.repo.get_order_items(order.id)
-            message_id = await self._respond(
-                ctx,
-                ui.order_detail_screen(
-                    self.settings,
-                    order,
-                    items,
-                ),
-                State.ORDER.value,
-                data,
-            )
-        if message_id:
-            self.repo.set_user_message_id(order.id, message_id)
-        if changed:
-            await self._notify_owner_payment(order)
+            await self._respond(ctx, screen, State.PAYMENT_PAYER.value, data)
 
-    async def _receipt_prompt(self, ctx: Ctx, order_id: int) -> None:
+    async def _choose_payment_payer(
+        self,
+        ctx: Ctx,
+        order_id: int,
+        *,
+        matches_recipient: bool,
+    ) -> None:
         order = self._user_order(ctx, order_id)
+        if order.status == OrderStatus.AWAITING_CONFIRMATION.value:
+            await self._payment_payer_screen(ctx, order_id)
+            return
+        if order.status not in {
+            OrderStatus.AWAITING_PAYMENT.value,
+            OrderStatus.PAYMENT_FAILED.value,
+        }:
+            raise CallbackAlert("Для этого заказа оплата уже не требуется.")
+        if matches_recipient:
+            try:
+                payer_name = validate_name(order.customer_name)
+            except ValidationError:
+                await self._payer_name_prompt(
+                    ctx,
+                    order.id,
+                    error="В заказе указано неполное ФИО получателя. Введите ФИО плательщика полностью.",
+                    matches_recipient=True,
+                )
+                return
+        else:
+            raise CallbackAlert("Кнопка устарела. Откройте меню заново.")
+        try:
+            order = self.service.set_payment_payer(
+                order.id,
+                ctx.user_id,
+                payer_full_name=payer_name,
+                matches_recipient=True,
+            )
+        except OrderError as exc:
+            await self._payment_error_response(ctx, order.id, exc.message, new=False)
+            return
+        await self._receipt_prompt(ctx, order.id)
+
+    async def _payer_name_prompt(
+        self,
+        ctx: Ctx,
+        order_id: int,
+        *,
+        error: str | None = None,
+        matches_recipient: bool = False,
+        new: bool = False,
+    ) -> None:
+        order = self._user_order(ctx, order_id)
+        data = {
+            "order_id": order.id,
+            "payer_matches_recipient": matches_recipient,
+        }
+        if order.status == OrderStatus.CANCELLED.value:
+            screen = ui.payment_screen(self.settings, order, kind="cancelled")
+            if new:
+                await self._respond_new(ctx, screen, State.ORDER.value, data)
+            else:
+                await self._respond(ctx, screen, State.ORDER.value, data)
+            return
         if order.status not in {
             OrderStatus.AWAITING_PAYMENT.value,
             OrderStatus.AWAITING_CONFIRMATION.value,
             OrderStatus.PAYMENT_FAILED.value,
         }:
-            raise CallbackAlert("Чек можно приложить только к неоплаченному заказу.")
-        await self._respond(
+            raise CallbackAlert("Для этого заказа оплата уже не требуется.")
+        screen = ui.payer_name_prompt(order, error=error)
+        if new:
+            await self._respond_new(ctx, screen, State.PAYMENT_PAYER_NAME.value, data)
+        else:
+            await self._respond(ctx, screen, State.PAYMENT_PAYER_NAME.value, data)
+
+    async def _text_payer_name(self, ctx: Ctx, text: str, data: dict[str, Any]) -> None:
+        order_id = _int(str(data.get("order_id")))
+        order = self._user_order(ctx, order_id)
+        try:
+            payer_name = validate_payer_name(text)
+        except ValidationError as exc:
+            await self._payer_name_prompt(
+                ctx,
+                order.id,
+                error=exc.message,
+                matches_recipient=bool(data.get("payer_matches_recipient")),
+                new=True,
+            )
+            return
+        try:
+            order = self.service.set_payment_payer(
+                order.id,
+                ctx.user_id,
+                payer_full_name=payer_name,
+                matches_recipient=bool(data.get("payer_matches_recipient")),
+            )
+        except OrderError as exc:
+            await self._payment_error_response(ctx, order.id, exc.message, new=True)
+            return
+        await self._receipt_prompt(ctx, order.id, new=True)
+
+    async def _payment_error_response(
+        self,
+        ctx: Ctx,
+        order_id: int,
+        message: str,
+        *,
+        new: bool,
+    ) -> None:
+        try:
+            order = self.service.get_order_for_user(order_id, ctx.user_id)
+        except OrderError as exc:
+            raise CallbackAlert(message) from exc
+        if order.status == OrderStatus.CANCELLED.value:
+            screen = ui.payment_screen(self.settings, order, kind="cancelled")
+            if new:
+                await self._respond_new(ctx, screen, State.ORDER.value, {"order_id": order.id})
+            else:
+                await self._respond(ctx, screen, State.ORDER.value, {"order_id": order.id})
+            return
+        if new:
+            await self._respond_new(
+                ctx,
+                ui.error_screen(
+                    message,
+                    back_data=f"order:open:{order.id}",
+                    back_text="К заказу",
+                ),
+                State.ORDER.value,
+                {"order_id": order.id},
+            )
+            return
+        raise CallbackAlert(message)
+
+    async def _receipt_prompt(
+        self,
+        ctx: Ctx,
+        order_id: int,
+        *,
+        error: str | None = None,
+        new: bool = False,
+    ) -> None:
+        order = self._user_order(ctx, order_id)
+        data = {"order_id": order.id}
+        if order.status not in {
+            OrderStatus.AWAITING_PAYMENT.value,
+            OrderStatus.AWAITING_CONFIRMATION.value,
+            OrderStatus.PAYMENT_FAILED.value,
+        }:
+            raise CallbackAlert("Скрин оплаты можно приложить только к неоплаченному заказу.")
+        if not order.payer_full_name:
+            await self._payment_payer_screen(ctx, order.id, new=new)
+            return
+        screen = ui.receipt_prompt(order, error=error)
+        if new:
+            await self._respond_new(ctx, screen, State.RECEIPT.value, data)
+        else:
+            await self._respond(ctx, screen, State.RECEIPT.value, data)
+
+    async def _text_receipt(self, ctx: Ctx, data: dict[str, Any]) -> None:
+        order_id = data.get("order_id")
+        if order_id is None:
+            await self._show_menu(ctx, "Пришлите скрин оплаты к заказу.")
+            return
+        order = self._user_order(ctx, int(order_id))
+        if not order.payer_full_name:
+            await self._payment_payer_screen(ctx, order.id, new=True)
+            return
+        await self._receipt_prompt(
             ctx,
-            ui.receipt_prompt(order),
-            State.RECEIPT.value,
-            {"order_id": order.id},
+            order.id,
+            error="Нужно приложить скрин оплаты. Отправьте фото или файл.",
+            new=True,
         )
 
     def _latest_active_order(self, ctx: Ctx) -> Order | None:
@@ -1230,13 +1403,38 @@ class BotHandlers:
             await self._respond_new(
                 ctx,
                 ui.error_screen(
-                    "Чек можно приложить к заказу, который ждёт оплаты. "
-                    "Откройте «Мои заказы» и нажмите «Приложить чек».",
+                    "Скрин оплаты можно приложить к заказу, который ждёт оплаты. "
+                    "Откройте «Мои заказы» и нажмите «Приложить скрин оплаты».",
                     back_data="orders:1",
                     back_text="Мои заказы",
                 ),
                 State.ORDERS.value,
                 {},
+            )
+            return
+        if state == State.PAYMENT_PAYER.value:
+            await self._payment_payer_screen(
+                ctx,
+                order.id,
+                error="Сначала выберите вариант кнопкой, затем пришлите скрин оплаты.",
+                new=True,
+            )
+            return
+        if state == State.PAYMENT_PAYER_NAME.value:
+            await self._payer_name_prompt(
+                ctx,
+                order.id,
+                error="Сначала введите ФИО плательщика текстом, затем пришлите скрин оплаты.",
+                matches_recipient=bool(data.get("payer_matches_recipient")),
+                new=True,
+            )
+            return
+        if not order.payer_full_name:
+            await self._payment_payer_screen(
+                ctx,
+                order.id,
+                error="Сначала укажите ФИО плательщика, затем пришлите скрин оплаты.",
+                new=True,
             )
             return
         try:
@@ -1247,12 +1445,7 @@ class BotHandlers:
                 file_type=file_type,
             )
         except OrderError as exc:
-            await self._respond_new(
-                ctx,
-                ui.error_screen(exc.message, back_data=f"order:open:{order.id}", back_text="К заказу"),
-                State.ORDER.value,
-                {"order_id": order.id},
-            )
+            await self._payment_error_response(ctx, order.id, exc.message, new=True)
             return
         message_id = await self._respond_new(
             ctx,
@@ -1350,6 +1543,16 @@ class BotHandlers:
         action = parts[1]
         order_id = _int(parts[2])
         session_data = self._data(ctx)
+        if action == "receipt":
+            order = self.service.get_order_view(order_id)[0]
+            if not order.receipt_file_id:
+                raise CallbackAlert("Скрин оплаты ещё не приложен.")
+            await self.renderer.forward_receipt(
+                order,
+                order.receipt_file_id,
+                order.receipt_type or "photo",
+            )
+            return
         if action == "confirm":
             order, changed = self.service.owner_confirm(order_id)
             if changed:

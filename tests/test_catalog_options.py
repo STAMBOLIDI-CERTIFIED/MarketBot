@@ -85,7 +85,7 @@ def test_option_selection_is_required_and_saved_in_order(shop):
         username="buyer1",
         data={
             "customer": {
-                "name": "Иван Петров",
+                "name": "Иванов Иван Иванович",
                 "phone": "+7 912 345-67-89",
                 "city": "Москва",
                 "address": "ул. Ленина, д. 1",
@@ -244,7 +244,7 @@ def test_priced_options_change_cart_and_order_price(shop):
         username="buyer1",
         data={
             "customer": {
-                "name": "Иван Петров",
+                "name": "Иванов Иван Иванович",
                 "phone": "+7 912 345-67-89",
                 "city": "Москва",
                 "address": "ул. Ленина, д. 1",

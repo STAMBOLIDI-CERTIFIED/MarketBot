@@ -8,7 +8,7 @@ from shopbot.utils import now_ts
 from shopbot.validation import validate_birthday
 
 CUSTOMER = {
-    "name": "Иван Петров",
+    "name": "Иванов Иван Иванович",
     "phone": "+7 912 345-67-89",
     "city": "Москва",
     "address": "ул. Ленина, д. 1, кв. 2",
@@ -196,6 +196,67 @@ def test_payment_failed_can_be_claimed_again(shop, make_order):
     again, changed = service.claim_payment(order.id, order.user_id)
     assert changed is True
     assert again.status == OrderStatus.AWAITING_CONFIRMATION.value
+
+
+def test_payer_is_required_and_receipt_can_be_replaced(shop, make_order):
+    _repo, service, _settings, _db = shop
+    order, _product, _ = make_order()
+
+    with pytest.raises(OrderError):
+        service.attach_receipt(
+            order.id,
+            order.user_id,
+            file_id="receipt-1",
+            file_type="photo",
+        )
+
+    with pytest.raises(ValidationError):
+        service.set_payment_payer(
+            order.id,
+            order.user_id,
+            payer_full_name="Петров Пётр",
+            matches_recipient=False,
+        )
+
+    updated = service.set_payment_payer(
+        order.id,
+        order.user_id,
+        payer_full_name="Петров Пётр Петрович",
+        matches_recipient=False,
+    )
+    assert updated.payer_full_name == "Петров Пётр Петрович"
+    assert updated.payer_matches_recipient is False
+
+    attached, changed = service.attach_receipt(
+        order.id,
+        order.user_id,
+        file_id="receipt-1",
+        file_type="photo",
+    )
+    assert changed is True
+    assert attached.status == OrderStatus.AWAITING_CONFIRMATION.value
+    assert attached.receipt_file_id == "receipt-1"
+
+    replaced, changed = service.attach_receipt(
+        order.id,
+        order.user_id,
+        file_id="receipt-2",
+        file_type="document",
+    )
+    assert changed is False
+    assert replaced.status == OrderStatus.AWAITING_CONFIRMATION.value
+    assert replaced.receipt_file_id == "receipt-2"
+    assert replaced.receipt_type == "document"
+
+    confirmed, _changed = service.owner_confirm(order.id)
+    assert confirmed.status == OrderStatus.CONFIRMED.value
+    with pytest.raises(OrderError):
+        service.set_payment_payer(
+            order.id,
+            order.user_id,
+            payer_full_name="Сидоров Сидор Сидорович",
+            matches_recipient=False,
+        )
 
 
 def test_expire_orders_cancels_and_releases(shop, make_order):

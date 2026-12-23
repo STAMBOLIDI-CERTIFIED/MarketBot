@@ -675,6 +675,23 @@ class Repository:
     def set_user_message_id(self, order_id: int, message_id: int) -> None:
         self.db.execute("UPDATE orders SET user_message_id = ? WHERE id = ?", (message_id, order_id))
 
+    def set_payment_payer(
+        self,
+        order_id: int,
+        *,
+        payer_full_name: str,
+        matches_recipient: bool,
+        now: int,
+    ) -> None:
+        self.db.execute(
+            """
+            UPDATE orders
+            SET payer_full_name = ?, payer_matches_recipient = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (payer_full_name, 1 if matches_recipient else 0, now, order_id),
+        )
+
     def attach_receipt(
         self,
         order_id: int,
