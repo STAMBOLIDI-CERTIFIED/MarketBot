@@ -453,6 +453,14 @@ class Repository:
         )
         return [Order.from_row(row) for row in rows]
 
+    def get_orders_between(self, date_from: int, date_to: int) -> list[Order]:
+        where, params = self._orders_where(date_from=date_from, date_to=date_to)
+        rows = self.db.fetchall(
+            f"SELECT * FROM orders {where} ORDER BY created_at ASC, id ASC",
+            tuple(params),
+        )
+        return [Order.from_row(row) for row in rows]
+
     def count_orders(
         self,
         status: str | None = None,

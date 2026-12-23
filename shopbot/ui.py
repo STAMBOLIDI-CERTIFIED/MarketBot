@@ -1638,6 +1638,7 @@ def admin_menu_screen(counts: dict[str, int], product_count: int) -> Screen:
         [cb("Добавить товар", "admin:add", "success")],
         [cb("Заказы за сегодня", "admin:orders:all:today:1", "primary")],
         [cb("Все заказы", "admin:orders:all:all:1")],
+        [cb("Excel-отчёт за сегодня", "admin:report")],
         [cb("Категории", "admin:categories")],
         [cb("Выход", "menu")],
     ]
@@ -1838,7 +1839,7 @@ def admin_orders_screen(
     total: int | None = None,
     total_sum: int = 0,
 ) -> Screen:
-    today = datetime.now(tz(settings.timezone)).date()
+    today = datetime.now(tz(settings.daily_report_timezone)).date()
     yesterday = today - timedelta(days=1)
     date_token = selected_date.isoformat() if selected_date else "all"
     title = (
@@ -1848,7 +1849,11 @@ def admin_orders_screen(
     )
     resolved_total = len(orders) if total is None else total
     summary = f"Заказов: {resolved_total}  ·  Сумма: {format_rub(total_sum)}"
-    blocks: list[Any] = [heading(title), paragraph(summary)]
+    cutoff_note = (
+        f"Заказы с {settings.daily_report_hour:02d}:00 по Москве "
+        "переносятся на следующий день."
+    )
+    blocks: list[Any] = [heading(title), paragraph(summary), paragraph(cutoff_note)]
     buttons: list[list[Btn]] = [
         [
             cb(
@@ -1951,7 +1956,7 @@ def admin_orders_screen(
     if nav:
         buttons.append(nav)
     buttons.append([cb("В админку", "admin:menu")])
-    fallback_lines = [f"<b>{esc(title)}</b>", esc(summary)]
+    fallback_lines = [f"<b>{esc(title)}</b>", esc(summary), esc(cutoff_note)]
     if not orders:
         fallback_lines.append("Заказов не найдено.")
     for order in orders:

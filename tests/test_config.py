@@ -49,6 +49,34 @@ def test_database_url_loads_from_env(monkeypatch, tmp_path):
     assert settings.database_url == "postgresql://user@localhost:5432/shop"
 
 
+def test_daily_report_settings_default(monkeypatch, tmp_path):
+    for key in (
+        "REPORT_DIR",
+        "DAILY_REPORT_ENABLED",
+        "DAILY_REPORT_TIMEZONE",
+        "DAILY_REPORT_HOUR",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.daily_report_enabled is True
+    assert settings.daily_report_timezone == "Europe/Moscow"
+    assert settings.daily_report_hour == 22
+    assert settings.daily_report_dir == tmp_path / "reports"
+
+
+def test_daily_report_settings_load_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("DAILY_REPORT_ENABLED", "false")
+    monkeypatch.setenv("DAILY_REPORT_TIMEZONE", "Europe/Moscow")
+    monkeypatch.setenv("DAILY_REPORT_HOUR", "21")
+    monkeypatch.setenv("REPORT_DIR", str(tmp_path / "custom"))
+    settings = Settings.load(env_file=tmp_path / "missing.env")
+    assert settings.daily_report_enabled is False
+    assert settings.daily_report_timezone == "Europe/Moscow"
+    assert settings.daily_report_hour == 21
+    assert settings.daily_report_dir == tmp_path / "custom"
+
+
 def test_delivery_size_prices_load_defaults(monkeypatch, tmp_path):
     for key in (
         "DELIVERY_SMALL_KOPECKS",

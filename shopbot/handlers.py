@@ -12,7 +12,7 @@ from aiogram import Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import CallbackQuery, Message
 
-from . import ui
+from . import reports, ui
 from .config import Settings
 from .db import DATABASE_ERRORS, INTEGRITY_ERRORS
 from .errors import CartError, OrderError, ShopError, StockError, ValidationError
@@ -1456,6 +1456,9 @@ class BotHandlers:
         if data == "admin:menu":
             await self._admin_menu(ctx)
             return
+        if data == "admin:report":
+            await self._admin_report(ctx)
+            return
         if data == "admin:add":
             session_data = {"view": "admin", "draft": {}, "step": "category"}
             await self._respond(
@@ -1645,7 +1648,7 @@ class BotHandlers:
         value = (token or "").strip()
         if value in {"", "all"}:
             return None
-        today = datetime.now(tz(self.settings.timezone)).date()
+        today = datetime.now(tz(self.settings.daily_report_timezone)).date()
         if value == "today":
             return today
         if value == "yesterday":
@@ -1656,15 +1659,11 @@ class BotHandlers:
             return None
 
     def _day_bounds(self, day: date) -> tuple[int, int]:
-        start = datetime(day.year, day.month, day.day, tzinfo=tz(self.settings.timezone))
-        next_day = day + timedelta(days=1)
-        end = datetime(
-            next_day.year,
-            next_day.month,
-            next_day.day,
-            tzinfo=tz(self.settings.timezone),
+        return reports.business_day_bounds(
+            day,
+            hour=self.settings.daily_report_hour,
+            timezone_name=self.settings.daily_report_timezone,
         )
-        return int(start.timestamp()), int(end.timestamp())
 
     def _admin_orders_back(self, data: dict[str, Any]) -> str:
         status = str(data.get("admin_status") or "all")
@@ -2069,6 +2068,83 @@ class BotHandlers:
             State.ADMIN_CATEGORIES.value,
             {"view": "admin"},
         )
+
+    async def _send_daily_report(self, day: date, *, mark_sent: bool) -> bool:
+        start_ts, end_ts = reports.business_day_bounds(
+            day,
+            hour=self.settings.daily_report_hour,
+            timezone_name=self.settings.daily_report_timezone,
+        )
+        orders = self.repo.get_orders_between(start_ts, end_ts)
+        items_by_order = {
+            order.id: self.repo.get_order_items(order.id) for order in orders
+        }
+        content = reports.build_daily_report(
+            day,
+            orders,
+            items_by_order,
+            hour=self.settings.daily_report_hour,
+            timezone_name=self.settings.daily_report_timezone,
+        )
+        path = reports.save_report(self.settings.daily_report_dir, day, content)
+        sent = await self.renderer.send_owner_document(
+            reports.report_filename(day),
+            content,
+            reports.report_caption(day, orders),
+        )
+        if sent and mark_sent:
+            try:
+                reports.mark_report_sent(self.settings.daily_report_dir, day)
+            except OSError:
+                logger.exception("failed to save daily report state")
+        if sent:
+            logger.info("daily report %s saved to %s and sent", day, path)
+        else:
+            logger.warning("daily report %s generated but not sent", day)
+        return sent
+
+    async def _admin_report(self, ctx: Ctx) -> None:
+        today = datetime.now(tz(self.settings.daily_report_timezone)).date()
+        sent = await self._send_daily_report(today, mark_sent=False)
+        note = (
+            f"Excel-отчёт за {today:%d.%m.%Y} отправлен в этот чат."
+            if sent
+            else "Не удалось отправить Excel-отчёт."
+        )
+        await self._admin_menu(ctx, note=note)
+
+    async def daily_report_loop(self) -> None:
+        if not self.settings.daily_report_enabled:
+            return
+        timezone_name = self.settings.daily_report_timezone
+        hour = self.settings.daily_report_hour
+        while True:
+            try:
+                now = datetime.now(tz(timezone_name))
+                last_closed = reports.last_closed_report_day(
+                    now,
+                    hour=hour,
+                    timezone_name=timezone_name,
+                )
+                if (
+                    reports.last_sent_report_day(self.settings.daily_report_dir)
+                    != last_closed
+                ):
+                    sent = await self._send_daily_report(last_closed, mark_sent=True)
+                    if not sent:
+                        await asyncio.sleep(300)
+                        continue
+                target = reports.next_report_at(
+                    now,
+                    hour=hour,
+                    timezone_name=timezone_name,
+                )
+                await asyncio.sleep(max(1.0, (target - now).total_seconds()))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("daily report loop failed")
+                await asyncio.sleep(60)
 
     # ---------- expiry ----------
 

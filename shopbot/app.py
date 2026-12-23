@@ -129,17 +129,20 @@ async def main() -> None:
         renderer = Renderer(bot, settings)
         dp, handlers = create_dispatcher(settings, repo, service, renderer)
         expiry_task = asyncio.create_task(handlers.expiry_loop())
+        report_task = asyncio.create_task(handlers.daily_report_loop())
         try:
             await dp.start_polling(
                 bot,
                 allowed_updates=dp.resolve_used_update_types(),
             )
         finally:
-            expiry_task.cancel()
-            try:
-                await expiry_task
-            except asyncio.CancelledError:
-                pass
+            for task in (expiry_task, report_task):
+                task.cancel()
+            for task in (expiry_task, report_task):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
     finally:
         await bot.session.close()
         db.close()

@@ -11,7 +11,7 @@ from aiogram.exceptions import (
     TelegramForbiddenError,
     TelegramRetryAfter,
 )
-from aiogram.types import Message
+from aiogram.types import BufferedInputFile, Message
 
 from .config import Settings
 from .models import Order
@@ -196,6 +196,27 @@ class Renderer:
 
     async def notify_order(self, order: Order, screen: Screen) -> Message | None:
         return await self.send_screen(order.chat_id, order.topic_id, screen)
+
+    async def send_owner_document(
+        self,
+        filename: str,
+        content: bytes,
+        caption: str,
+    ) -> bool:
+        if not self.settings.owner_id:
+            return False
+        try:
+            await self.bot.send_document(
+                chat_id=self.settings.owner_id,
+                document=BufferedInputFile(content, filename=filename),
+                caption=caption,
+            )
+            return True
+        except (TelegramBadRequest, TelegramForbiddenError) as exc:
+            logger.warning("failed to send owner document: %s", exc)
+        except Exception:
+            logger.exception("failed to send owner document")
+        return False
 
     async def forward_receipt(self, order: Order, file_id: str, file_type: str) -> bool:
         if not self.settings.owner_id:

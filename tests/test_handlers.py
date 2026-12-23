@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from aiogram.types import Birthdate, CallbackQuery, Chat, DirectMessagesTopic, Message, User
 
-from shopbot import ui
+from shopbot import reports, ui
 from shopbot.handlers import BotHandlers, Ctx
 from shopbot.models import OrderStatus
 from shopbot.money import format_rub
@@ -37,6 +37,7 @@ class FakeRenderer:
         self.deleted: list[tuple[int, int]] = []
         self.owner_notices: list[ui.Screen] = []
         self.buyer_notices: list[tuple[object, ui.Screen]] = []
+        self.documents: list[tuple[str, bytes, str]] = []
 
     async def send_screen(self, chat_id, topic_id, screen):
         self.message_id += 1
@@ -61,6 +62,10 @@ class FakeRenderer:
         return FakeMessage(self.message_id + 1)
 
     async def forward_receipt(self, order, file_id, file_type):
+        return True
+
+    async def send_owner_document(self, filename, content, caption):
+        self.documents.append((filename, content, caption))
         return True
 
 
@@ -360,6 +365,70 @@ def test_admin_orders_day_view_shows_items_and_date_input(shop, make_order):
         date_text = renderer.sent[-1][2].plain_text()
         assert "Заказы за 23.12.2026" in date_text
         assert first_product.title in date_text
+
+    asyncio.run(run())
+
+
+def test_daily_report_sends_excel_and_marks_day_sent(shop, make_order, tmp_path):
+    repo, service, settings, db = shop
+    settings.owner_id = 999
+    settings.daily_report_dir = tmp_path / "reports"
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    order, _product, _ = make_order(user_id=1, token="daily-report-send")
+    zone = ZoneInfo(settings.daily_report_timezone)
+    created_at = int(datetime(2026, 12, 23, 12, 0, tzinfo=zone).timestamp())
+    db.execute(
+        "UPDATE orders SET created_at = ? WHERE id = ?",
+        (created_at, order.id),
+    )
+
+    async def run():
+        sent = await handlers._send_daily_report(date(2026, 12, 23), mark_sent=True)
+        assert sent
+        assert len(renderer.documents) == 1
+        filename, content, caption = renderer.documents[0]
+        assert filename == "report_2026-12-23.xlsx"
+        assert "Отчёт за 23.12.2026" in caption
+        assert "Заказов: 1" in caption
+        assert content[:2] == b"PK"
+        assert (settings.daily_report_dir / filename).read_bytes() == content
+        assert reports.last_sent_report_day(settings.daily_report_dir) == date(2026, 12, 23)
+
+    asyncio.run(run())
+
+
+def test_admin_report_button_sends_excel_for_today(shop, make_order, tmp_path):
+    repo, service, settings, db = shop
+    settings.owner_id = 999
+    settings.daily_report_dir = tmp_path / "reports"
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    order, _product, _ = make_order(user_id=1, token="admin-report")
+    zone = ZoneInfo(settings.daily_report_timezone)
+    today = datetime.now(zone).date()
+    day_start, _day_end = reports.business_day_bounds(
+        today,
+        hour=settings.daily_report_hour,
+        timezone_name=settings.daily_report_timezone,
+    )
+    db.execute(
+        "UPDATE orders SET created_at = ? WHERE id = ?",
+        (day_start + 3600, order.id),
+    )
+    owner = owner_ctx(999)
+
+    async def run():
+        await handlers._route(owner, "admin:report")
+        assert handlers._state(owner) == "admin_menu"
+        assert len(renderer.documents) == 1
+        filename, _content, caption = renderer.documents[0]
+        assert filename == f"report_{today.isoformat()}.xlsx"
+        assert "Excel-отчёт" in str(
+            renderer.sent[-1][2].rich_message().model_dump()
+        )
+        assert "Заказов: 1" in caption
+        assert reports.last_sent_report_day(settings.daily_report_dir) is None
 
     asyncio.run(run())
 

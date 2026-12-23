@@ -180,6 +180,7 @@ def test_admin_orders_screen_shows_day_items_and_keeps_date(shop, make_order):
     assert "Заказы за 23.12.2026" in text
     assert "Заказов: 1" in text
     assert "Сумма:" in text
+    assert "Заказы с 22:00 по Москве переносятся на следующий день." in text
     assert items[0].display_title in text
     assert f"× {items[0].qty}" in text
     assert "admin:orders:all:2026-12-23:1" in callbacks
@@ -195,6 +196,7 @@ def test_admin_orders_screen_shows_day_items_and_keeps_date(shop, make_order):
     ]
     assert "admin:orders:all:today:1" in menu_callbacks
     assert "admin:orders:all:all:1" in menu_callbacks
+    assert "admin:report" in menu_callbacks
 
 
 def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):

@@ -61,6 +61,10 @@ class Settings:
     admin_in_private_only: bool = True
     seed_demo: bool = True
     expiry_check_seconds: int = 30
+    daily_report_enabled: bool = True
+    daily_report_timezone: str = "Europe/Moscow"
+    daily_report_hour: int = 22
+    daily_report_dir: Path = Path("data/reports")
 
     delivery_size_prices: dict[str, int] = field(default_factory=dict)
 
@@ -71,6 +75,7 @@ class Settings:
         raw_db_path = (env.get("DB_PATH") or "").strip()
         data_dir = Path((env.get("DATA_DIR") or "data").strip())
         db_path = Path(raw_db_path) if raw_db_path else data_dir / "shop.db"
+        report_dir = _env_path(env, "REPORT_DIR") or data_dir / "reports"
         settings = cls(
             bot_token=(env.get("BOT_TOKEN") or "").strip(),
             owner_id=_env_int(env, "OWNER_ID", 0),
@@ -122,6 +127,12 @@ class Settings:
             admin_in_private_only=_env_bool(env, "ADMIN_IN_PRIVATE_ONLY", True),
             seed_demo=_env_bool(env, "SEED_DEMO", True),
             expiry_check_seconds=max(5, _env_int(env, "EXPIRY_CHECK_SECONDS", 30)),
+            daily_report_enabled=_env_bool(env, "DAILY_REPORT_ENABLED", True),
+            daily_report_timezone=(
+                env.get("DAILY_REPORT_TIMEZONE") or "Europe/Moscow"
+            ).strip(),
+            daily_report_hour=min(23, max(0, _env_int(env, "DAILY_REPORT_HOUR", 22))),
+            daily_report_dir=report_dir,
         )
         settings.delivery_size_prices = {
             "small": settings.delivery_small_kopecks,
