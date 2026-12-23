@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import zipfile
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -22,7 +24,7 @@ from shopbot.repository import Repository
 from shopbot.utils import now_ts
 
 DEFAULT_XLSX = (
-    Path.home() / "Downloads" / "Каталог_14_товаров_все_фото.xlsx"
+    Path.home() / "Downloads" / "Каталог_19_товаров.xlsx"
 )
 
 GROUPS: dict[int, tuple[str, int, int]] = {
@@ -40,6 +42,11 @@ GROUPS: dict[int, tuple[str, int, int]] = {
     13: ("12_hk12_ultra_4", 61, 64),
     14: ("13_airpods_5", 65, 67),
     15: ("14_apple_watch_series_11", 68, 71),
+    16: ("15_hairbrush_gift_set_7_in_1", 72, 74),
+    17: ("16_ps5_gamepad", 75, 75),
+    18: ("17_marshall_major_v", 76, 78),
+    19: ("18_airpods_pro_3_lux", 79, 82),
+    20: ("19_apple_fast_charge_kit", 83, 83),
 }
 
 CATEGORIES: dict[int, str] = {
@@ -57,6 +64,11 @@ CATEGORIES: dict[int, str] = {
     13: "Умные часы",
     14: "Наушники",
     15: "Умные часы",
+    16: "Аксессуары",
+    17: "Аксессуары",
+    18: "Наушники",
+    19: "Наушники",
+    20: "Зарядные устройства",
 }
 
 STOCK = 10
@@ -75,7 +87,7 @@ def delivery_size_for(category: str, title: str) -> str:
         return DeliverySize.SMALL.value
     if category == "Наушники":
         lowered = title.lower()
-        if "max" in lowered or "полноразмер" in lowered:
+        if any(marker in lowered for marker in ("max", "полноразмер", "накладные")):
             return DeliverySize.MEDIUM.value
         return DeliverySize.SMALL.value
     return DeliverySize.MEDIUM.value
@@ -148,10 +160,40 @@ def extract_photos(xlsx: Path, assets_root: Path) -> dict[int, list[str]]:
                 output.write_bytes(data)
                 paths.append(output.relative_to(PROJECT_ROOT).as_posix())
             result[row] = paths
+    expected = sum(end - start + 1 for _folder, start, end in GROUPS.values())
     total = sum(len(paths) for paths in result.values())
-    if total != 71:
-        raise RuntimeError(f"expected 71 photos, extracted {total}")
+    if total != expected:
+        raise RuntimeError(f"expected {expected} photos, extracted {total}")
     return result
+
+
+def existing_product_id(
+    database: Any,
+    title: str,
+    photo_paths: list[str],
+    *,
+    match_photo: bool,
+) -> int | None:
+    row = database.fetchone(
+        "SELECT id FROM products WHERE title = ? ORDER BY id LIMIT 1",
+        (title,),
+    )
+    if row is not None:
+        return int(row["id"])
+    if not match_photo or not photo_paths:
+        return None
+    first_photo = photo_paths[0]
+    rows = database.fetchall(
+        "SELECT id, photo_paths FROM products WHERE is_active = 1 ORDER BY id"
+    )
+    for candidate in rows:
+        try:
+            paths = json.loads(candidate["photo_paths"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(paths, list) and paths and paths[0] == first_photo:
+            return int(candidate["id"])
+    return None
 
 
 def ensure_category(repo: Repository, title: str) -> int:
@@ -162,7 +204,13 @@ def ensure_category(repo: Repository, title: str) -> int:
     return repo.add_category(title).id
 
 
-def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None:
+def import_catalog(
+    xlsx: Path,
+    assets_root: Path,
+    *,
+    use_postgres: bool,
+    append: bool = False,
+) -> None:
     if not xlsx.is_file():
         raise FileNotFoundError(xlsx)
     photos = extract_photos(xlsx, assets_root)
@@ -180,11 +228,13 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
     imported: list[tuple[int, str, int, int, int]] = []
 
     try:
+        skipped = 0
         with database.transaction():
-            database.execute(
-                "UPDATE products SET is_active = 0, updated_at = ? WHERE is_active = 1",
-                (now,),
-            )
+            if not append:
+                database.execute(
+                    "UPDATE products SET is_active = 0, updated_at = ? WHERE is_active = 1",
+                    (now,),
+                )
             for row_number in range(2, sheet.max_row + 1):
                 title = normalize_title(sheet.cell(row_number, 1).value)
                 if not title:
@@ -201,6 +251,15 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
                 if option_prices:
                     option_kind = "variant"
                     option_choices = list(option_prices)
+                product_id = existing_product_id(
+                    database,
+                    title,
+                    photos[row_number],
+                    match_photo=append,
+                )
+                if append and product_id is not None:
+                    skipped += 1
+                    continue
                 category_id = ensure_category(repo, CATEGORIES[row_number])
                 fields = {
                     "category_id": category_id,
@@ -219,12 +278,8 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
                     ),
                     "is_active": 1,
                 }
-                existing = database.fetchone(
-                    "SELECT id FROM products WHERE title = ? ORDER BY id LIMIT 1",
-                    (title,),
-                )
-                if existing is not None:
-                    product = repo.update_product(int(existing["id"]), **fields)
+                if product_id is not None:
+                    product = repo.update_product(product_id, **fields)
                 else:
                     create_fields = {
                         key: value for key, value in fields.items() if key != "is_active"
@@ -246,7 +301,8 @@ def import_catalog(xlsx: Path, assets_root: Path, *, use_postgres: bool) -> None
         database.close()
 
     target = "PostgreSQL" if use_postgres else f"SQLite {settings.db_path}"
-    print(f"Imported {len(imported)} products into {target}")
+    suffix = f", skipped {skipped} existing" if append else ""
+    print(f"Imported {len(imported)} products{suffix} into {target}")
     for product_id, title, price, options, photos_count in imported:
         print(
             f"  #{product_id} {title} | price={price / 100:.2f} RUB | "
@@ -259,8 +315,18 @@ def main() -> None:
     parser.add_argument("--xlsx", type=Path, default=DEFAULT_XLSX)
     parser.add_argument("--assets", type=Path, default=PROJECT_ROOT / "assets" / "products")
     parser.add_argument("--postgres", action="store_true")
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="добавить только отсутствующие товары, не изменяя существующие",
+    )
     args = parser.parse_args()
-    import_catalog(args.xlsx, args.assets, use_postgres=args.postgres)
+    import_catalog(
+        args.xlsx,
+        args.assets,
+        use_postgres=args.postgres,
+        append=args.append,
+    )
 
 
 if __name__ == "__main__":

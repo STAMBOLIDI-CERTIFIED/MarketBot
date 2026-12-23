@@ -320,6 +320,68 @@ def test_import_parses_simple_price_variants_and_keeps_complex_grid():
     assert note == complex_grid
 
 
+def test_additional_catalog_rows_parse_options_and_prices():
+    from scripts.import_catalog import (
+        CATEGORIES,
+        GROUPS,
+        delivery_size_for,
+        parse_options,
+        price_kopecks,
+    )
+
+    assert set(range(16, 21)) <= set(GROUPS)
+    assert sum(end - start + 1 for _folder, start, end in GROUPS.values()) == 83
+    assert CATEGORIES[16] == "Аксессуары"
+    assert CATEGORIES[17] == "Аксессуары"
+    assert CATEGORIES[18] == "Наушники"
+    assert CATEGORIES[19] == "Наушники"
+    assert CATEGORIES[20] == "Зарядные устройства"
+
+    assert parse_options(16, "Фуксия, синий, серебристый, золотистый") == (
+        "Фуксия, синий, серебристый, золотистый",
+        "color",
+        ["Фуксия", "синий", "серебристый", "золотистый"],
+    )
+    assert parse_options(17, "16 цветов (названия не указаны)") == (
+        "16 цветов (названия не указаны)",
+        "",
+        [],
+    )
+    assert parse_options(18, "Бежевый (Beige), синий (Blue), коричневый (Brown)") == (
+        "Бежевый (Beige), синий (Blue), коричневый (Brown)",
+        "color",
+        ["Бежевый (Beige)", "синий (Blue)", "коричневый (Brown)"],
+    )
+    assert price_kopecks(1400)[0] == 140_000
+    assert price_kopecks(3990)[0] == 399_000
+    assert price_kopecks(4490)[0] == 449_000
+    assert price_kopecks(None) == (0, {}, "")
+    assert price_kopecks(3999)[0] == 399_900
+    assert (
+        delivery_size_for(
+            "Наушники", "Накладные беспроводные наушники Marshall Major V"
+        )
+        == "medium"
+    )
+
+
+def test_append_import_matches_existing_by_photo(shop):
+    from scripts.import_catalog import existing_product_id
+
+    repo, _service, _settings, db = shop
+    product = _option_product(repo)
+    assert (
+        existing_product_id(db, "Новое название", product.photo_paths, match_photo=True)
+        == product.id
+    )
+    assert (
+        existing_product_id(
+            db, "Новое название", product.photo_paths, match_photo=False
+        )
+        is None
+    )
+
+
 def test_photo_cache_uses_local_paths(shop, tmp_path):
     repo, _service, _settings, _db = shop
     product = _option_product(repo)
