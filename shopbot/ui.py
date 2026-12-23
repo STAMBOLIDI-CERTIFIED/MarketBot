@@ -1281,9 +1281,8 @@ def orders_screen(
         fallback_lines.append(f"Всего заказов: {total}")
     if pages > 1:
         fallback_lines.append(f"Страница {page} из {pages}")
-    for index, order in enumerate(orders):
-        if index:
-            blocks.append(divider())
+    for order in orders:
+        blocks.append(divider())
         hint = _order_status_hint(order)
         blocks.append(
             paragraph(

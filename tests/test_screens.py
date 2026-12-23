@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from aiogram.types import (
     BufferedInputFile,
     InputRichBlockButtons,
+    InputRichBlockDivider,
     InputRichBlockPhoto,
 )
 from PIL import Image
@@ -125,6 +126,30 @@ def test_orders_screen_uses_order_cards_with_hints(shop, make_order):
     assert order_buttons[0].buttons[0].callback_data == f"order:open:{order.id}"
     assert "Всего заказов: 1" in screen.plain_text()
     assert "Переведите сумму заказа" in screen.plain_text()
+
+
+def test_orders_screen_separates_header_from_order_cards(shop, make_order):
+    _repo, _service, settings, _db = shop
+    first, _product, _ = make_order(user_id=1, token="orders-1")
+    second, _product, _ = make_order(user_id=2, token="orders-2")
+
+    screen = ui.orders_screen([first, second], 1, 1, settings, total=2)
+    blocks = screen.rich_message().blocks
+    dividers = [
+        index
+        for index, block in enumerate(blocks)
+        if isinstance(block, InputRichBlockDivider)
+    ]
+    order_buttons = [
+        index
+        for index, block in enumerate(blocks)
+        if isinstance(block, InputRichBlockButtons)
+    ]
+
+    assert len(order_buttons) == 2
+    assert dividers == [3, 8]
+    assert dividers[0] < order_buttons[0]
+    assert dividers[1] < order_buttons[1]
 
 
 def test_order_detail_explains_status_and_uses_compact_items(shop, make_order):
