@@ -5,6 +5,19 @@ from pathlib import Path
 from shopbot.config import Settings
 
 
+def test_owner_contact_url_prefers_username_then_support_then_user_id():
+    assert (
+        Settings(owner_username="seller", support_url="https://example.com/support").owner_contact_url()
+        == "https://t.me/seller"
+    )
+    assert (
+        Settings(support_url="https://example.com/support", owner_id=42).owner_contact_url()
+        == "https://example.com/support"
+    )
+    assert Settings(owner_id=42).owner_contact_url() == "tg://user?id=42"
+    assert Settings().owner_contact_url() == ""
+
+
 def test_owner_contact_url_for_user():
     settings = Settings()
     assert settings.owner_contact_url_for_user(42, "@buyer") == "https://t.me/buyer"

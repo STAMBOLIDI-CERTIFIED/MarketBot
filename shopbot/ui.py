@@ -484,11 +484,16 @@ def menu_screen(
     buttons: list[list[Btn]] = [
         [cb("📱 Техника", "catalog", "primary")],
         [cb(cart_text, "cart", "success")],
+    ]
+    contact = settings.owner_contact_url()
+    if contact:
+        buttons.append([link("💬 Чат с продавцом", contact)])
+    buttons.append(
         [
             cb("📦 Мои заказы", "orders:1", "primary"),
             cb("💬 Помощь", "help"),
-        ],
-    ]
+        ]
+    )
 
     return Screen(
         blocks=blocks,

@@ -537,6 +537,25 @@ def test_catalog_pagination_controls(shop):
     assert "catalog:3" not in callbacks
 
 
+def test_main_menu_has_seller_chat_button(shop):
+    _repo, service, settings, _db = shop
+    cart = service.get_cart(2)
+
+    settings.owner_username = "seller_shop"
+    menu = ui.menu_screen(settings, cart.count)
+    buttons = [button for row in menu.buttons for button in row]
+    contact = next(button for button in buttons if button.text == "💬 Чат с продавцом")
+    assert contact.url == "https://t.me/seller_shop"
+    assert contact.callback_data is None
+
+    settings.owner_username = ""
+    settings.owner_id = 4242
+    menu = ui.menu_screen(settings, cart.count)
+    buttons = [button for row in menu.buttons for button in row]
+    contact = next(button for button in buttons if button.text == "💬 Чат с продавцом")
+    assert contact.url == "tg://user?id=4242"
+
+
 def test_main_menu_opens_tekhnika_instead_of_categories(shop):
     repo, service, settings, _db = shop
     cart = service.get_cart(2)
