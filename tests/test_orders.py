@@ -53,24 +53,24 @@ def test_delivery_price_uses_parcel_formula_and_cdek_is_payable_on_receipt(shop)
     repo.add_to_cart(1, small.id, 1)
     assert service.delivery_price("cdek", service.get_cart(1)) == 0
     assert service.delivery_price("yandex", service.get_cart(1)) == 30_000
-    assert service.delivery_price("wb", service.get_cart(1)) == 30_000
+    assert service.delivery_price("avito", service.get_cart(1)) == 30_000
     assert service.delivery_price("ozon", service.get_cart(1)) == 30_000
 
     repo.add_to_cart(1, medium.id, 1)
-    assert service.delivery_price("yandex", service.get_cart(1)) == 70_000
+    assert service.delivery_price("yandex", service.get_cart(1)) == 50_000
 
     repo.add_to_cart(1, large.id, 2)
-    assert service.delivery_price("yandex", service.get_cart(1)) == 200_000
-    assert service.summary(1, "yandex").totals.delivery == 200_000
+    assert service.delivery_price("yandex", service.get_cart(1)) == 150_000
+    assert service.summary(1, "yandex").totals.delivery == 150_000
     assert service.summary(1, "cdek").totals.delivery == 0
 
     repo.add_to_cart(2, large.id, 1)
     repo.add_to_cart(2, medium.id, 1)
-    assert service.delivery_price("yandex", service.get_cart(2)) == 130_000
+    assert service.delivery_price("yandex", service.get_cart(2)) == 100_000
 
     repo.add_to_cart(3, medium.id, 1)
     repo.add_to_cart(3, small.id, 1)
-    assert service.delivery_price("yandex", service.get_cart(3)) == 70_000
+    assert service.delivery_price("yandex", service.get_cart(3)) == 50_000
 
     repo.add_to_cart(4, large.id, 2)
     assert service.delivery_price("yandex", service.get_cart(4)) == 150_000

@@ -83,13 +83,38 @@ def test_additional_delivery_cost_rounds_half_up_to_100_rubles():
     assert additional_delivery_cost(100_000) == 50_000
 
 
-def test_delivery_total_cost_uses_largest_full_and_extras_half_price():
+def test_delivery_total_cost_consolidates_units_by_thresholds():
     prices = {"small": 30_000, "medium": 50_000, "large": 100_000}
-    assert delivery_total_cost(["small", "medium"], 10_000, prices) == 70_000
-    assert delivery_total_cost(["large", "medium"], 10_000, prices) == 130_000
+    # 1–4 мелких единиц -> 1 мелкая посылка (300 ₽)
+    for count in (1, 2, 3, 4):
+        assert delivery_total_cost(["small"] * count, 10_000, prices) == 30_000
+    # 5–9 -> 1 средняя (500 ₽)
+    for count in (5, 6, 9):
+        assert delivery_total_cost(["small"] * count, 10_000, prices) == 50_000
+    # 10–14 -> 2 средние (500 + 300 = 800 ₽)
+    for count in (10, 14):
+        assert delivery_total_cost(["small"] * count, 10_000, prices) == 80_000
+    # 15–19 -> 3 средние (500 + 300 + 300 = 1 100 ₽)
+    for count in (15, 19):
+        assert delivery_total_cost(["small"] * count, 10_000, prices) == 110_000
+    # 20–39 -> 1 крупная (1 000 ₽)
+    for count in (20, 39):
+        assert delivery_total_cost(["small"] * count, 10_000, prices) == 100_000
+    # 40–59 -> 2 крупные (1 000 + 500 = 1 500 ₽)
+    for count in (40, 59):
+        assert delivery_total_cost(["small"] * count, 10_000, prices) == 150_000
+    # 60 -> 3 крупные (1 000 + 500 + 500 = 2 000 ₽)
+    assert delivery_total_cost(["small"] * 60, 10_000, prices) == 200_000
+
+    assert delivery_total_cost(["medium"], 10_000, prices) == 50_000
+    assert delivery_total_cost(["medium"] * 4, 10_000, prices) == 100_000
+    assert delivery_total_cost(["medium"] * 7, 10_000, prices) == 100_000
+    assert delivery_total_cost(["medium"] * 8, 10_000, prices) == 150_000
+    assert delivery_total_cost(["large"], 10_000, prices) == 100_000
+    assert delivery_total_cost(["large", "small"], 10_000, prices) == 100_000
     assert delivery_total_cost(["large", "large"], 10_000, prices) == 150_000
-    assert delivery_total_cost(["small", "small"], 10_000, prices) == 50_000
-    assert delivery_total_cost(["small", "medium", "large"], 10_000, prices) == 150_000
+    assert delivery_total_cost(["large"] + ["medium"] * 4, 10_000, prices) == 150_000
+    assert delivery_total_cost([], 10_000, prices) == 0
     assert delivery_total_cost(["small", "medium"], 50_000, prices, 50_000) == 0
     with pytest.raises(MoneyError):
         delivery_total_cost(["small", "unknown"], 10_000, prices)

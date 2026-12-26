@@ -88,7 +88,7 @@ CANCELLABLE_AFTER_CONFIRM = {
 class DeliveryMethod(str, Enum):
     CDEK = "cdek"
     YANDEX = "yandex"
-    WB = "wb"
+    AVITO = "avito"
     OZON = "ozon"
 
 
@@ -101,8 +101,9 @@ class DeliverySize(str, Enum):
 DELIVERY_LABELS: dict[str, str] = {
     DeliveryMethod.CDEK.value: "СДЭК",
     DeliveryMethod.YANDEX.value: "Яндекс",
-    DeliveryMethod.WB.value: "ВБ",
+    DeliveryMethod.AVITO.value: "Авито",
     DeliveryMethod.OZON.value: "Озон",
+    "wb": "ВБ",  # устаревший способ в старых заказах
 }
 
 DELIVERY_SIZE_LABELS: dict[str, str] = {

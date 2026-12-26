@@ -381,7 +381,7 @@ def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):
     assert callbacks == [
         "co:delivery:cdek",
         "co:delivery:yandex",
-        "co:delivery:wb",
+        "co:delivery:avito",
         "co:delivery:ozon",
         "co:back",
     ]
@@ -389,7 +389,8 @@ def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):
     assert "СДЭК" in text
     assert "при получении" in text
     assert "Яндекс" in text
-    assert "ВБ" in text
+    assert "Авито" in text
+    assert "ВБ" not in text
     assert "Озон" in text
     assert "500 ₽" in text
     assert "Почта" not in text

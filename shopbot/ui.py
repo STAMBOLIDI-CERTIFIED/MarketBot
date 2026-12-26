@@ -1014,12 +1014,15 @@ def delivery_screen(settings: Settings, customer: Customer, price: int) -> Scree
     blocks: list[Any] = [
         heading("Способ доставки"),
         paragraph(
-            "Доставка СДЭК, Яндекс, ВБ или Озон. "
+            "Доставка СДЭК, Яндекс, Авито или Озон. "
             "Стоимость СДЭК сообщат при получении."
         ),
         paragraph(
-            "Для Яндекс, ВБ и Озон: первый (самый крупный) товар — по полному тарифу, "
-            "каждый следующий — половина тарифа с округлением до 100 ₽."
+            "Для Яндекс, Авито и Озон: мелкая единица = 1, средняя = 5, крупная = 20. "
+            "5–9 единиц — 1 средняя посылка, 10–14 — 2 средние, 15–19 — 3 средние; "
+            "от 20 единиц — крупные посылки, остаток поглощается. "
+            "Первая (самая крупная) посылка — по полному тарифу, "
+            "каждая следующая — половина тарифа с округлением до 100 ₽."
         ),
         table(["Способ", "Стоимость"], rows, ["left", "right"]),
     ]
@@ -1240,16 +1243,18 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
     ]
     if greeting:
         fallback.append(f"<b>🎉 Поздравляем!</b>\n{esc(greeting)}")
-    fallback.extend(
-        [
-            f"Сумма: {esc(format_rub(order.total_kopecks))}",
-            f"Банк: {esc(settings.payment_bank or '—')}",
-            f"Получатель: {esc(settings.payment_recipient or '—')}",
-            f"Карта: {esc(settings.payment_card or '—')}",
-            f"Телефон: {esc(settings.payment_phone or '—')}",
-            "В комментарии к переводу укажите номер заказа.",
-        ]
-    )
+    fallback.append(f"Сумма: {esc(format_rub(order.total_kopecks))}")
+    if settings.payment_bank:
+        fallback.append(f"Банк: {esc(settings.payment_bank)}")
+    if settings.payment_recipient:
+        fallback.append(f"Получатель: {esc(settings.payment_recipient)}")
+    if settings.payment_card:
+        fallback.append(f"Карта: {esc(settings.payment_card)}")
+    if settings.payment_phone:
+        fallback.append(f"Телефон: {esc(settings.payment_phone)}")
+    if not settings.payment_configured():
+        fallback.append("Реквизиты ещё не настроены. Напишите продавцу, чтобы получить их.")
+    fallback.append("В комментарии к переводу укажите номер заказа.")
     if kind == "payment_failed":
         fallback.append("Оплата пока не найдена. Проверьте перевод или напишите продавцу.")
     if kind == "cancelled":

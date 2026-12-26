@@ -80,23 +80,34 @@ def additional_delivery_cost(price_kopecks: int) -> int:
     return ((price_kopecks + 19_999) // 20_000) * 10_000
 
 
+_DELIVERY_UNITS = {
+    "small": 1,
+    "medium": 5,
+    "large": 20,
+}
+
+
 def delivery_total_cost(
     sizes: Iterable[str],
     goods_total_kopecks: int,
     prices: dict[str, int],
     free_from_kopecks: int = 0,
 ) -> int:
-    """Price several parcels: the largest one is full price, each extra is half price."""
+    """Price parcels after consolidating small units: 5 units = medium, 20 = large."""
     if free_from_kopecks > 0 and goods_total_kopecks >= free_from_kopecks:
         return 0
-    parcel_prices: list[int] = []
+    units = 0
     for size in sizes:
-        if size not in prices:
+        if size not in _DELIVERY_UNITS or size not in prices:
             raise MoneyError("unknown delivery size")
-        parcel_prices.append(prices[size])
-    if not parcel_prices:
+        units += _DELIVERY_UNITS[size]
+    if units <= 0:
         return 0
-    parcel_prices.sort(reverse=True)
-    return parcel_prices[0] + sum(
-        additional_delivery_cost(price) for price in parcel_prices[1:]
-    )
+    if units >= 20:
+        parcel_size, count = "large", units // 20
+    elif units >= 5:
+        parcel_size, count = "medium", units // 5
+    else:
+        parcel_size, count = "small", 1
+    price = prices[parcel_size]
+    return price + additional_delivery_cost(price) * (count - 1)
