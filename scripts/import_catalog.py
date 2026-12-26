@@ -83,6 +83,7 @@ def delivery_size_for(category: str, title: str) -> str:
         "Чехлы",
         "Зарядные устройства",
         "Умные часы",
+        "Умные очки",
     }:
         return DeliverySize.SMALL.value
     if category == "Наушники":

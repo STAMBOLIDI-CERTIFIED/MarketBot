@@ -363,6 +363,13 @@ def test_additional_catalog_rows_parse_options_and_prices():
         )
         == "medium"
     )
+    assert (
+        delivery_size_for(
+            "Умные очки", "Очки с фотохромными линзами — Неоригинальный аналог Ray-Ban Wayfarer Gen 2"
+        )
+        == "small"
+    )
+    assert delivery_size_for("Умные очки", "Овальные смарт-очки с камерой") == "small"
 
 
 def test_append_import_matches_existing_by_photo(shop):
