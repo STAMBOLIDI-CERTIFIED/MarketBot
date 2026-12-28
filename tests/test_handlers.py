@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -19,7 +19,7 @@ from aiogram.types import (
 )
 
 from shopbot import reports, ui
-from shopbot.handlers import BotHandlers, Ctx
+from shopbot.handlers import BotHandlers, Ctx, PRIVATE_ONLY_MESSAGE
 from shopbot.models import OrderStatus
 from shopbot.money import format_rub
 from shopbot.renderer import Renderer
@@ -107,6 +107,39 @@ def owner_ctx(owner_id: int) -> Ctx:
         is_dm=False,
         message_id=None,
     )
+
+
+def private_message(user_id: int, text: str) -> Message:
+    return Message(
+        message_id=1,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=user_id, type="private"),
+        from_user=User(id=user_id, is_bot=False, first_name="Пользователь"),
+        text=text,
+    )
+
+
+class FakeCallback:
+    id = "cb-1"
+    chat_instance = "chat-instance"
+
+    def __init__(
+        self,
+        user_id: int,
+        data: str,
+        *,
+        message: Message | None = None,
+        from_user: User | None = None,
+    ) -> None:
+        self.from_user = from_user or User(
+            id=user_id, is_bot=False, first_name="Пользователь"
+        )
+        self.data = data
+        self.message = message or private_message(user_id, "")
+        self.answers: list[tuple[str | None, bool]] = []
+
+    async def answer(self, text=None, show_alert=False):
+        self.answers.append((text, show_alert))
 
 
 def test_new_bot_message_deletes_previous_screen(shop):
@@ -522,7 +555,14 @@ def test_channel_dm_uses_topic_user_and_continues_checkout(shop):
         assert callback_ctx.user_id == customer.id
         assert ctx.is_dm and callback_ctx.is_dm
 
-        await handlers._route(ctx, f"add:{product.id}")
+        dm_callback = FakeCallback(
+            customer.id,
+            f"add:{product.id}",
+            message=message,
+            from_user=channel_bot,
+        )
+        await handlers.on_callback(dm_callback)
+        assert dm_callback.answers == [(None, False)]
         assert handlers._state(ctx) == "cart"
 
         ctx.message_id = renderer.message_id
@@ -537,6 +577,109 @@ def test_channel_dm_uses_topic_user_and_continues_checkout(shop):
         await handlers._on_text(ctx, "Иванов Иван Иванович")
         assert handlers._state(ctx) == "checkout_phone"
         assert repo.get_session(customer.id).data["customer"]["name"] == "Иванов Иван Иванович"
+
+    asyncio.run(run())
+
+
+def test_private_chat_blocks_non_owner_messages_and_callbacks(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+
+    async def run():
+        await handlers.on_message(private_message(1, "/start"))
+        assert len(renderer.sent) == 1
+        assert renderer.sent[0][:2] == (1, None)
+        assert PRIVATE_ONLY_MESSAGE in renderer.sent[0][2].plain_text()
+        assert "Каталог" not in renderer.sent[0][2].plain_text()
+        assert repo.get_session(1) is None
+
+        callback = FakeCallback(1, f"add:{product.id}")
+        await handlers.on_callback(callback)
+        assert callback.answers == [(PRIVATE_ONLY_MESSAGE, True)]
+        assert service.get_cart(1).is_empty
+        assert repo.get_session(1) is None
+        assert len(renderer.sent) == 1
+        assert not renderer.edited
+
+    asyncio.run(run())
+
+
+def test_owner_start_opens_admin_order_shortcuts(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+
+    async def run():
+        await handlers.on_message(private_message(999, "/start"))
+        session = repo.get_session(999)
+        assert session is not None
+        assert session.state == "admin_menu"
+
+        screen = renderer.sent[-1][2]
+        text = screen.plain_text()
+        assert "Админка" in text
+        assert "Каталог" not in text
+        callbacks = [
+            button.callback_data for row in screen.buttons for button in row
+        ]
+        assert "admin:orders:all:today:1" in callbacks
+        assert "admin:orders:all:yesterday:1" in callbacks
+        assert "admin:orders:all:all:1" in callbacks
+
+        owner = owner_ctx(999)
+        await handlers._route(owner, "menu")
+        assert handlers._state(owner) == "admin_menu"
+
+    asyncio.run(run())
+
+
+def test_admin_orders_shortcuts_filter_today_yesterday_and_all(shop, make_order):
+    repo, service, settings, db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    zone = ZoneInfo(settings.daily_report_timezone)
+    today = datetime.now(zone).date()
+    orders = []
+    for offset, token, user_id in (
+        (0, "shortcut-today", 101),
+        (1, "shortcut-yesterday", 102),
+        (2, "shortcut-older", 103),
+    ):
+        order, _product, _created = make_order(user_id=user_id, token=token)
+        day = today - timedelta(days=offset)
+        start, _end = reports.business_day_bounds(
+            day,
+            hour=settings.daily_report_hour,
+            timezone_name=settings.daily_report_timezone,
+        )
+        db.execute(
+            "UPDATE orders SET created_at = ? WHERE id = ?",
+            (start + 3600, order.id),
+        )
+        orders.append(order)
+    owner = owner_ctx(999)
+
+    async def run():
+        for token, expected in (
+            ("today", [orders[0]]),
+            ("yesterday", [orders[1]]),
+            ("all", orders),
+        ):
+            owner.message_id = None
+            await handlers._route(owner, f"admin:orders:all:{token}:1")
+            assert handlers._state(owner) == "admin_orders"
+            text = renderer.sent[-1][2].plain_text()
+            assert f"Заказов: {len(expected)}" in text
+            for order in orders:
+                if order in expected:
+                    assert order.public_number in text
+                else:
+                    assert order.public_number not in text
 
     asyncio.run(run())
 
@@ -857,6 +1000,7 @@ def test_renderer_reuses_uploaded_media_file_id(shop):
 
 def test_callback_is_answered_before_rendering_catalog(shop):
     _repo, _service, settings, _db = shop
+    settings.owner_id = 55
     renderer = FakeRenderer()
     handlers = BotHandlers(settings, _repo, _service, renderer)
     events: list[str] = []

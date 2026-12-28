@@ -86,6 +86,7 @@ EDIT_FIELD_DB = {
 }
 
 KNOWN_STATUSES = {status.value for status in OrderStatus}
+PRIVATE_ONLY_MESSAGE = "Бот работает только в личных сообщениях канала."
 
 
 class CallbackAlert(Exception):
@@ -326,6 +327,20 @@ class BotHandlers:
     def _cart_count(self, ctx: Ctx) -> int:
         return self.repo.cart_count(ctx.user_id)
 
+    def _is_owner_private(self, ctx: Ctx) -> bool:
+        return (
+            ctx.chat_type == "private"
+            and not ctx.is_dm
+            and ctx.user_id == self.settings.owner_id
+        )
+
+    def _is_blocked_private(self, ctx: Ctx) -> bool:
+        return (
+            ctx.chat_type == "private"
+            and not ctx.is_dm
+            and ctx.user_id != self.settings.owner_id
+        )
+
     # ---------- message entry ----------
 
     async def on_message(self, message: Message) -> None:
@@ -333,6 +348,16 @@ class BotHandlers:
         if ctx is None:
             return
         if ctx.chat_type != "private" and not ctx.is_dm:
+            return
+        if self._is_blocked_private(ctx):
+            try:
+                await self.renderer.send_screen(
+                    ctx.chat_id,
+                    None,
+                    ui.private_only_screen(PRIVATE_ONLY_MESSAGE),
+                )
+            except Exception:
+                logger.exception("failed to send private access notice")
             return
         try:
             if message.photo or message.document:
@@ -343,12 +368,15 @@ class BotHandlers:
                 return
             text = (message.text or "").strip()
             if not text:
-                await self._respond_new(
-                    ctx,
-                    self._menu(ctx, "Выберите действие кнопкой."),
-                    State.MENU.value,
-                    self._data(ctx),
-                )
+                if self._is_owner_private(ctx):
+                    await self._admin_menu(ctx, note="Выберите действие кнопкой.")
+                else:
+                    await self._respond_new(
+                        ctx,
+                        self._menu(ctx, "Выберите действие кнопкой."),
+                        State.MENU.value,
+                        self._data(ctx),
+                    )
                 return
             if text.startswith("/"):
                 await self._on_command(ctx, text)
@@ -397,6 +425,9 @@ class BotHandlers:
         await self._show_menu(ctx, "Неизвестная команда. Выберите действие кнопкой.")
 
     async def _show_menu(self, ctx: Ctx, note: str | None = None) -> None:
+        if self._is_owner_private(ctx):
+            await self._admin_menu(ctx, note=note)
+            return
         await self._respond(
             ctx,
             self._menu(ctx, note),
@@ -405,10 +436,16 @@ class BotHandlers:
         )
 
     async def _show_help(self, ctx: Ctx) -> None:
+        if self._is_owner_private(ctx):
+            await self._admin_menu(ctx)
+            return
         screen = ui.help_screen(self.settings)
         await self._respond(ctx, screen, State.HELP.value, self._data(ctx))
 
     async def _cancel_flow(self, ctx: Ctx) -> None:
+        if self._is_owner_private(ctx):
+            await self._admin_menu(ctx, note="Действие отменено.")
+            return
         await self._respond_new(
             ctx,
             self._menu(ctx, "Действие отменено."),
@@ -436,12 +473,15 @@ class BotHandlers:
 
     async def _on_contact(self, ctx: Ctx, message: Message) -> None:
         if self._state(ctx) != State.CHECKOUT_PHONE.value:
-            await self._respond_new(
-                ctx,
-                self._menu(ctx, "Контакт можно отправить на шаге ввода телефона."),
-                State.MENU.value,
-                self._data(ctx),
-            )
+            if self._is_owner_private(ctx):
+                await self._admin_menu(ctx, note="Выберите действие кнопкой.")
+            else:
+                await self._respond_new(
+                    ctx,
+                    self._menu(ctx, "Контакт можно отправить на шаге ввода телефона."),
+                    State.MENU.value,
+                    self._data(ctx),
+                )
             return
         await self._text_phone(ctx, message.contact.phone_number if message.contact else "")
 
@@ -454,6 +494,9 @@ class BotHandlers:
             return
         if ctx.chat_type != "private" and not ctx.is_dm:
             await self._answer(callback, "Этот чат не поддерживается.", True)
+            return
+        if self._is_blocked_private(ctx):
+            await self._answer(callback, PRIVATE_ONLY_MESSAGE, True)
             return
         await self._answer(callback)
         try:

@@ -164,6 +164,13 @@ def error_screen(message: str, *, back_data: str = "menu", back_text: str = "В 
     )
 
 
+def private_only_screen(message: str) -> Screen:
+    return Screen(
+        blocks=[heading("Доступ ограничен"), paragraph(bold(message))],
+        fallback=f"<b>Доступ ограничен</b>\n{esc(message)}",
+    )
+
+
 def paragraph(text: Any) -> InputRichBlockParagraph:
     return InputRichBlockParagraph(text=text)
 
@@ -1888,13 +1895,13 @@ def admin_menu_screen(counts: dict[str, int], product_count: int) -> Screen:
         paragraph(f"Товаров: {product_count}"),
     ]
     buttons = [
+        [cb("Заказы за сегодня", "admin:orders:all:today:1", "primary")],
+        [cb("Заказы за вчера", "admin:orders:all:yesterday:1")],
+        [cb("Заказы за всё время", "admin:orders:all:all:1")],
         [cb("Товары", "admin:products:1")],
         [cb("Добавить товар", "admin:add", "success")],
-        [cb("Заказы за сегодня", "admin:orders:all:today:1", "primary")],
-        [cb("Все заказы", "admin:orders:all:all:1")],
         [cb("Excel-отчёт за сегодня", "admin:report")],
         [cb("Категории", "admin:categories")],
-        [cb("Выход", "menu")],
     ]
     return Screen(blocks=blocks, buttons=buttons, fallback="<b>Админка</b>\nУправление товарами и заказами.")
 
@@ -2135,7 +2142,7 @@ def admin_orders_screen(
                 "primary" if selected_date == yesterday else None,
             ),
             cb(
-                "Все даты",
+                "За всё время",
                 f"admin:orders:{status}:all:1",
                 "primary" if selected_date is None else None,
             ),

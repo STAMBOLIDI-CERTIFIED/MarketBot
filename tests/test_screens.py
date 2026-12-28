@@ -205,6 +205,7 @@ def test_admin_orders_screen_shows_day_items_and_keeps_date(shop, make_order):
         for button in row
     ]
     assert "admin:orders:all:today:1" in menu_callbacks
+    assert "admin:orders:all:yesterday:1" in menu_callbacks
     assert "admin:orders:all:all:1" in menu_callbacks
     assert "admin:report" in menu_callbacks
 
