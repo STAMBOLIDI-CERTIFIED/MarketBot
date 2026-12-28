@@ -369,7 +369,7 @@ def test_order_greeting_for_new_year_and_birthday(shop, make_order):
     assert "Новым годом" not in no_holiday_text
 
 
-def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):
+def test_delivery_screen_offers_three_methods_and_cdek_payable_on_receipt(shop):
     _repo, _service, settings, _db = shop
     customer = Customer.from_dict({"delivery": "cdek"})
     screen = ui.delivery_screen(settings, customer, 50_000)
@@ -381,7 +381,6 @@ def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):
     assert callbacks == [
         "co:delivery:cdek",
         "co:delivery:yandex",
-        "co:delivery:avito",
         "co:delivery:ozon",
         "co:back",
     ]
@@ -389,7 +388,7 @@ def test_delivery_screen_offers_four_methods_and_cdek_payable_on_receipt(shop):
     assert "СДЭК" in text
     assert "при получении" in text
     assert "Яндекс" in text
-    assert "Авито" in text
+    assert "Авито" not in text
     assert "ВБ" not in text
     assert "Озон" in text
     assert "500 ₽" in text

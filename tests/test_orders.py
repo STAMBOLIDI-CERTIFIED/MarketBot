@@ -53,8 +53,9 @@ def test_delivery_price_uses_parcel_formula_and_cdek_is_payable_on_receipt(shop)
     repo.add_to_cart(1, small.id, 1)
     assert service.delivery_price("cdek", service.get_cart(1)) == 0
     assert service.delivery_price("yandex", service.get_cart(1)) == 30_000
-    assert service.delivery_price("avito", service.get_cart(1)) == 30_000
     assert service.delivery_price("ozon", service.get_cart(1)) == 30_000
+    with pytest.raises(ValidationError):
+        service.delivery_price("avito", service.get_cart(1))
 
     repo.add_to_cart(1, medium.id, 1)
     assert service.delivery_price("yandex", service.get_cart(1)) == 50_000
