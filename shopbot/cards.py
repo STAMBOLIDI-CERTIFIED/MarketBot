@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import io
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
-from typing import Mapping, Sequence
+from threading import Lock
+from typing import Any, Mapping, Sequence
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -389,19 +391,64 @@ def _render_card(
     return card
 
 
+_CARD_CACHE: "OrderedDict[tuple[Any, ...], bytes]" = OrderedDict()
+_CARD_CACHE_LOCK = Lock()
+_CARD_CACHE_SIZE = 48
+
+
+def _path_stamp(path: Path | None) -> tuple[str, int, int] | None:
+    if path is None:
+        return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return (str(path), 0, 0)
+    return (str(path), stat.st_mtime_ns, stat.st_size)
+
+
+def _card_fingerprint(
+    product: Product,
+    photo_path: Path | None,
+    placeholder_path: Path | None,
+) -> tuple[Any, ...]:
+    return (
+        product.id,
+        product.title,
+        product.category_title,
+        product.description,
+        product.price_kopecks,
+        product.discount_percent,
+        product.stock,
+        product.reserved,
+        tuple(sorted(product.option_prices.items())),
+        _path_stamp(photo_path),
+        _path_stamp(placeholder_path),
+    )
+
+
 def render_pair_cards(
     products: Sequence[Product],
     *,
     photo_paths: Mapping[int, Path] | None = None,
     placeholder_path: Path | None = None,
 ) -> bytes:
-    """Render one or two products as one PNG with a border around photo and text."""
+    """Render one or two products as one cached JPEG card with a framed photo."""
     pair = list(products)[:2]
     if not pair:
         raise ValueError("at least one product is required")
     paths = photo_paths or {}
     if placeholder_path is None and DEFAULT_PLACEHOLDER.is_file():
         placeholder_path = DEFAULT_PLACEHOLDER
+    key = tuple(
+        _card_fingerprint(product, paths.get(product.id), placeholder_path)
+        for product in pair
+    )
+    with _CARD_CACHE_LOCK:
+        cached = _CARD_CACHE.get(key)
+        if cached is not None:
+            _CARD_CACHE.move_to_end(key)
+            return cached
+
     width = MARGIN * 2 + len(pair) * CARD_W + max(0, len(pair) - 1) * GAP
     height = CARD_H + MARGIN * 2
     canvas = Image.new("RGBA", (width, height), CANVAS_BG)
@@ -412,5 +459,11 @@ def render_pair_cards(
             (MARGIN + index * (CARD_W + GAP), MARGIN),
         )
     buffer = io.BytesIO()
-    canvas.save(buffer, format="PNG", optimize=True)
-    return buffer.getvalue()
+    canvas.convert("RGB").save(buffer, format="JPEG", quality=88)
+    data = buffer.getvalue()
+    with _CARD_CACHE_LOCK:
+        _CARD_CACHE[key] = data
+        _CARD_CACHE.move_to_end(key)
+        while len(_CARD_CACHE) > _CARD_CACHE_SIZE:
+            _CARD_CACHE.popitem(last=False)
+    return data

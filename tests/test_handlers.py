@@ -5,7 +5,18 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from aiogram.types import Birthdate, CallbackQuery, Chat, DirectMessagesTopic, Message, User
+from aiogram.types import (
+    Birthdate,
+    BufferedInputFile,
+    CallbackQuery,
+    Chat,
+    DirectMessagesTopic,
+    Message,
+    PhotoSize,
+    RichBlockPhoto,
+    RichMessage,
+    User,
+)
 
 from shopbot import reports, ui
 from shopbot.handlers import BotHandlers, Ctx
@@ -798,3 +809,85 @@ def test_forward_receipt_caption_identifies_order_and_payer(shop, make_order):
     assert "Плательщик: Петров Пётр Петрович (другое лицо)" in caption
     assert f"Получатель: {order.customer_name}" in caption
     assert f"Телефон: {order.phone}" in caption
+
+
+def test_renderer_reuses_uploaded_media_file_id(shop):
+    _repo, _service, settings, _db = shop
+    sent: list[dict] = []
+
+    class Bot:
+        async def send_rich_message(self, **kwargs):
+            sent.append(kwargs)
+            return Message(
+                message_id=1,
+                date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                chat=Chat(id=1, type="private"),
+                rich_message=RichMessage(
+                    blocks=[
+                        RichBlockPhoto(
+                            photo=[
+                                PhotoSize(
+                                    file_id="file-id-1",
+                                    file_unique_id="unique-1",
+                                    width=10,
+                                    height=10,
+                                )
+                            ]
+                        )
+                    ]
+                ),
+            )
+
+    renderer = Renderer(Bot(), settings)
+    screen = ui.Screen(
+        blocks=[ui.photo(BufferedInputFile(b"image-bytes", "card.jpg"))],
+        fallback="card",
+    )
+
+    async def run():
+        await renderer.send_screen(1, None, screen)
+        await renderer.send_screen(1, None, screen)
+
+    asyncio.run(run())
+    first_media = sent[0]["rich_message"].blocks[0].photo.media
+    second_media = sent[1]["rich_message"].blocks[0].photo.media
+    assert second_media == "file-id-1"
+    assert first_media is not second_media
+
+
+def test_callback_is_answered_before_rendering_catalog(shop):
+    _repo, _service, settings, _db = shop
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, _repo, _service, renderer)
+    events: list[str] = []
+
+    class Callback:
+        id = "cb-1"
+        data = "catalog"
+        chat_instance = "chat-instance"
+
+        def __init__(self):
+            self.from_user = User(id=55, is_bot=False, first_name="Иван")
+            self.message = Message(
+                message_id=10,
+                date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                chat=Chat(id=1000, type="private"),
+                from_user=self.from_user,
+            )
+
+        async def answer(self, text=None, show_alert=False):
+            events.append("answer")
+
+    original_edit = renderer.edit_screen
+
+    async def edit_screen(chat_id, message_id, screen):
+        events.append("edit")
+        return await original_edit(chat_id, message_id, screen)
+
+    renderer.edit_screen = edit_screen
+
+    async def run():
+        await handlers.on_callback(Callback())
+
+    asyncio.run(run())
+    assert events[:2] == ["answer", "edit"]

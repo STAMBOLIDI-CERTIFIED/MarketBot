@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -125,6 +125,8 @@ class Ctx:
     topic_id: int | None
     is_dm: bool
     message_id: int | None
+    _session_cache: Any = field(default=None, init=False, repr=False, compare=False)
+    _session_loaded: bool = field(default=False, init=False, repr=False, compare=False)
 
     @classmethod
     def from_message(cls, message: Message) -> "Ctx | None":
@@ -192,7 +194,10 @@ class BotHandlers:
     # ---------- session ----------
 
     def _session(self, ctx: Ctx):
-        return self.repo.get_session(ctx.user_id)
+        if not ctx._session_loaded:
+            ctx._session_cache = self.repo.get_session(ctx.user_id)
+            ctx._session_loaded = True
+        return ctx._session_cache
 
     def _state(self, ctx: Ctx) -> str:
         session = self._session(ctx)
@@ -235,7 +240,7 @@ class BotHandlers:
             and existing.topic_id == ctx.topic_id
         ):
             message_id = existing.message_id
-        self.repo.save_session(
+        saved = self.repo.save_session(
             user_id=ctx.user_id,
             chat_id=ctx.chat_id,
             topic_id=ctx.topic_id,
@@ -243,6 +248,8 @@ class BotHandlers:
             data=data,
             message_id=message_id,
         )
+        ctx._session_cache = saved
+        ctx._session_loaded = True
 
     # ---------- rendering ----------
 
@@ -308,17 +315,16 @@ class BotHandlers:
         return message_id
 
     def _menu(self, ctx: Ctx, note: str | None = None) -> ui.Screen:
-        cart = self.service.get_cart(ctx.user_id)
         return ui.menu_screen(
             self.settings,
-            cart.count,
+            self.repo.cart_count(ctx.user_id),
             title=note or "Здравствуйте!",
             banner_file_id=self.settings.menu_banner_file_id,
             banner_path=self.settings.menu_banner_path,
         )
 
     def _cart_count(self, ctx: Ctx) -> int:
-        return self.service.get_cart(ctx.user_id).count
+        return self.repo.cart_count(ctx.user_id)
 
     # ---------- message entry ----------
 
@@ -449,22 +455,31 @@ class BotHandlers:
         if ctx.chat_type != "private" and not ctx.is_dm:
             await self._answer(callback, "Этот чат не поддерживается.", True)
             return
+        await self._answer(callback)
         try:
             data = callback.data or ""
             if not data:
                 raise CallbackAlert("Кнопка устарела. Откройте меню заново.")
             await self._route(ctx, data)
         except CallbackAlert as exc:
-            await self._answer(callback, exc.text, True)
+            await self._show_callback_error(ctx, exc.text)
             return
         except ShopError as exc:
-            await self._answer(callback, getattr(exc, "message", str(exc)), True)
+            await self._show_callback_error(ctx, getattr(exc, "message", str(exc)))
             return
         except Exception:
             logger.exception("callback handler failed")
-            await self._answer(callback, "Что-то пошло не так. Попробуйте ещё раз.", True)
+            await self._show_callback_error(
+                ctx, "Что-то пошло не так. Попробуйте ещё раз."
+            )
             return
-        await self._answer(callback)
+
+    async def _show_callback_error(self, ctx: Ctx, message: str) -> None:
+        screen = ui.error_screen(message, back_data="menu")
+        try:
+            await self._respond(ctx, screen, self._state(ctx), self._data(ctx))
+        except Exception:
+            logger.exception("failed to show callback error")
 
     async def _answer(
         self,
@@ -545,14 +560,20 @@ class BotHandlers:
     # ---------- catalog ----------
 
     async def _show_catalog(self, ctx: Ctx, page: int = 1) -> None:
-        total = self.repo.count_products(active_only=True)
-        pages = _pages(total, PER_PAGE_CATALOG)
-        page = min(max(1, page), pages)
-        products = self.repo.products(
+        products, total = self.repo.products_page(
             page=page,
             per_page=PER_PAGE_CATALOG,
             active_only=True,
         )
+        pages = _pages(total, PER_PAGE_CATALOG)
+        clamped = min(max(1, page), pages)
+        if clamped != page:
+            page = clamped
+            products, total = self.repo.products_page(
+                page=page,
+                per_page=PER_PAGE_CATALOG,
+                active_only=True,
+            )
         photo_paths = (
             await self.photo_cache.paths(products)
             if self.photo_cache is not None

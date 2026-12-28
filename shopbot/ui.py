@@ -592,7 +592,7 @@ def catalog_screen(
                 photo=InputMediaPhoto(
                     media=BufferedInputFile(
                         card_image,
-                        filename=f"catalog_{page}_{index // 2 + 1}.png",
+                        filename=f"catalog_{page}_{index // 2 + 1}.jpg",
                     )
                 )
             )

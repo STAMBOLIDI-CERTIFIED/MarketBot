@@ -405,7 +405,8 @@ def test_catalog_products_use_two_column_cards(shop):
     cards = [block for block in blocks if isinstance(block, InputRichBlockPhoto)]
     assert len(cards) == (len(products) + 1) // 2
     assert all(isinstance(block.photo.media, BufferedInputFile) for block in cards)
-    assert all(block.photo.media.data.startswith(b"\x89PNG\r\n\x1a\n") for block in cards)
+    assert all(block.photo.media.data.startswith(b"\xff\xd8\xff") for block in cards)
+    assert all(block.photo.media.filename.endswith(".jpg") for block in cards)
 
     card_buttons = [block for block in blocks if isinstance(block, InputRichBlockButtons)]
     assert len(card_buttons) == (len(products) + 1) // 2
@@ -466,9 +467,9 @@ def test_catalog_card_border_wraps_photo_and_text(shop, tmp_path):
         bottom_border = image.getpixel(
             (x + cards.CARD_W // 2, cards.MARGIN + cards.CARD_H - 3)
         )
-        assert top_border == cards.CARD_BORDER[:3]
-        assert photo_pixel == expected_photo
-        assert bottom_border == cards.CARD_BORDER[:3]
+        assert all(abs(a - b) <= 24 for a, b in zip(top_border, cards.CARD_BORDER[:3]))
+        assert all(abs(a - b) <= 24 for a, b in zip(photo_pixel, expected_photo))
+        assert all(abs(a - b) <= 24 for a, b in zip(bottom_border, cards.CARD_BORDER[:3]))
 
 
 def test_catalog_passes_photo_paths_into_card_image(shop, tmp_path):
@@ -495,9 +496,10 @@ def test_catalog_passes_photo_paths_into_card_image(shop, tmp_path):
     media = photos[0].photo.media
     assert isinstance(media, BufferedInputFile)
     image = Image.open(BytesIO(media.data)).convert("RGB")
-    assert image.getpixel(
+    pixel = image.getpixel(
         (cards.MARGIN + cards.CARD_W // 2, cards.MARGIN + cards.BORDER + cards.PHOTO_H // 2)
-    ) == (20, 200, 40)
+    )
+    assert all(abs(a - b) <= 24 for a, b in zip(pixel, (20, 200, 40)))
 
 
 def test_catalog_single_product_uses_single_card_width(shop):

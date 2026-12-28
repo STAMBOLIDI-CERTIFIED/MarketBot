@@ -126,6 +126,41 @@ class Repository:
         rows = self.db.fetchall(sql, tuple(params))
         return [Product.from_row(row) for row in rows]
 
+    def products_page(
+        self,
+        category_id: int | None = None,
+        *,
+        page: int = 1,
+        per_page: int = 8,
+        active_only: bool = True,
+    ) -> tuple[list[Product], int]:
+        """Return one product page and the total count in a single query."""
+        params: list[Any] = []
+        where = []
+        if category_id is not None:
+            where.append("p.category_id = ?")
+            params.append(category_id)
+        if active_only:
+            where.append("p.is_active = 1")
+        sql = (
+            "SELECT p.*, c.title AS category_title, COUNT(*) OVER() AS total_count "
+            "FROM products p LEFT JOIN categories c ON c.id = p.category_id "
+        )
+        if where:
+            sql += "WHERE " + " AND ".join(where) + " "
+        sql += "ORDER BY p.id LIMIT ? OFFSET ?"
+        params.extend([per_page, max(0, page - 1) * per_page])
+        rows = self.db.fetchall(sql, tuple(params))
+        if rows:
+            total = int(rows[0]["total_count"])
+        else:
+            count_sql = "SELECT COUNT(*) FROM products p"
+            if where:
+                count_sql += " WHERE " + " AND ".join(where)
+            count_params = params[: len(params) - 2]
+            total = int(self.db.scalar(count_sql, tuple(count_params)) or 0)
+        return [Product.from_row(row) for row in rows], total
+
     def count_products(self, category_id: int | None = None, *, active_only: bool = True) -> int:
         where = []
         params: list[Any] = []
@@ -353,7 +388,7 @@ class Repository:
     ) -> Session:
         now = now_ts()
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        self.db.execute(
+        row = self.db.fetchone(
             """
             INSERT INTO sessions(user_id, chat_id, topic_id, state, data, message_id, updated_at)
             VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -364,13 +399,13 @@ class Repository:
                 data = excluded.data,
                 message_id = excluded.message_id,
                 updated_at = excluded.updated_at
+            RETURNING *
             """,
             (user_id, chat_id, topic_id, state, payload, message_id, now),
         )
-        session = self.get_session(user_id)
-        if session is None:
+        if row is None:
             raise RuntimeError("session was not saved")
-        return session
+        return Session.from_row(row)
 
     def clear_session(self, user_id: int) -> None:
         self.db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))

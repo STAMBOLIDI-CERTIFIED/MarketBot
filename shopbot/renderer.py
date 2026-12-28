@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import logging
 import re
@@ -11,7 +12,14 @@ from aiogram.exceptions import (
     TelegramForbiddenError,
     TelegramRetryAfter,
 )
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import (
+    BufferedInputFile,
+    InputMediaPhoto,
+    InputRichBlockPhoto,
+    InputRichMessage,
+    Message,
+    RichBlockPhoto,
+)
 
 from .config import Settings
 from .models import Order
@@ -37,6 +45,64 @@ class Renderer:
     def __init__(self, bot: Bot, settings: Settings) -> None:
         self.bot = bot
         self.settings = settings
+        self._media_file_ids: dict[str, str] = {}
+
+    @staticmethod
+    def _media_digest(media: object) -> str | None:
+        if isinstance(media, BufferedInputFile):
+            return hashlib.sha256(media.data).hexdigest()
+        return None
+
+    def _prepare_rich_message(
+        self, screen: Screen
+    ) -> tuple[InputRichMessage, dict[int, str], int]:
+        """Replace already uploaded media with Telegram file_id to skip re-upload."""
+        rich = screen.rich_message()
+        blocks: list[object] = []
+        uploads: dict[int, str] = {}
+        photo_count = 0
+        for block in rich.blocks:
+            if isinstance(block, InputRichBlockPhoto):
+                digest = self._media_digest(block.photo.media)
+                cached = self._media_file_ids.get(digest) if digest else None
+                if cached is not None:
+                    blocks.append(
+                        InputRichBlockPhoto(
+                            photo=InputMediaPhoto(media=cached),
+                            caption=block.caption,
+                        )
+                    )
+                else:
+                    if digest is not None:
+                        uploads[photo_count] = digest
+                    blocks.append(block)
+                photo_count += 1
+            else:
+                blocks.append(block)
+        return (
+            InputRichMessage(blocks=blocks, is_rtl=rich.is_rtl),
+            uploads,
+            photo_count,
+        )
+
+    def _remember_media(
+        self,
+        result: object,
+        uploads: dict[int, str],
+        photo_count: int,
+    ) -> None:
+        if not uploads or not isinstance(result, Message):
+            return
+        rich = getattr(result, "rich_message", None)
+        if rich is None:
+            return
+        photos = [block for block in rich.blocks if isinstance(block, RichBlockPhoto)]
+        if len(photos) != photo_count:
+            return
+        for index, digest in uploads.items():
+            sizes = photos[index].photo
+            if sizes:
+                self._media_file_ids[digest] = sizes[-1].file_id
 
     async def send_screen(
         self,
@@ -47,13 +113,16 @@ class Renderer:
         if screen.plain_only:
             return await self._send_fallback(chat_id, topic_id, screen)
         for attempt in range(2):
+            rich, uploads, photo_count = self._prepare_rich_message(screen)
             try:
-                return await self.bot.send_rich_message(
+                result = await self.bot.send_rich_message(
                     chat_id=chat_id,
                     direct_messages_topic_id=topic_id,
-                    rich_message=screen.rich_message(),
+                    rich_message=rich,
                     reply_markup=screen.reply_markup(),
                 )
+                self._remember_media(result, uploads, photo_count)
+                return result
             except TelegramRetryAfter as exc:
                 logger.warning("flood control: retry after %s s", exc.retry_after)
                 await asyncio.sleep(exc.retry_after)
@@ -111,13 +180,15 @@ class Renderer:
             return await self._edit_fallback(chat_id, message_id, screen)
         markup = screen.reply_markup()
         for attempt in range(2):
+            rich, uploads, photo_count = self._prepare_rich_message(screen)
             try:
-                await self.bot.edit_message_text(
+                result = await self.bot.edit_message_text(
                     chat_id=chat_id,
                     message_id=message_id,
-                    rich_message=screen.rich_message(),
+                    rich_message=rich,
                     reply_markup=markup,
                 )
+                self._remember_media(result, uploads, photo_count)
                 return True
             except TelegramRetryAfter as exc:
                 logger.warning("flood control: retry after %s s", exc.retry_after)
