@@ -316,16 +316,41 @@ def _order_items_table(
     )
 
 
+_ORDER_FLOW_STEPS: tuple[str, ...] = (
+    "Оплатите заказ по реквизитам, нажмите «Я оплатил» и пришлите скрин оплаты.",
+    "Продавец проверит поступление оплаты и подтвердит заказ.",
+    "Мы соберём и отправим заказ выбранной службой доставки.",
+    "После отправки пришлём трек-номер в этот чат — он также появится в разделе «Мои заказы».",
+    "После получения посылки продавец обновит статус заказа на «Получен».",
+)
+
 _ORDER_STATUS_HINTS: dict[str, str] = {
     OrderStatus.AWAITING_PAYMENT.value: "Переведите сумму заказа, нажмите «Я оплатил» и пришлите скрин оплаты.",
-    OrderStatus.AWAITING_CONFIRMATION.value: "Скрин оплаты получен. Продавец скоро подтвердит заказ.",
-    OrderStatus.PAYMENT_FAILED.value: "Оплата не подтверждена. Проверьте перевод или свяжитесь с продавцом.",
-    OrderStatus.CONFIRMED.value: "Заказ подтверждён. Скоро начнём собирать.",
-    OrderStatus.ASSEMBLING.value: "Заказ собирается.",
-    OrderStatus.SHIPPED.value: "Заказ отправлен. Трек-номер указан в карточке заказа.",
+    OrderStatus.AWAITING_CONFIRMATION.value: "Скрин оплаты получен. Продавец проверит поступление и подтвердит заказ. После отправки пришлём трек-номер в этот чат.",
+    OrderStatus.PAYMENT_FAILED.value: "Оплата не подтверждена. Проверьте перевод, пришлите скрин ещё раз или свяжитесь с продавцом.",
+    OrderStatus.CONFIRMED.value: "Оплата подтверждена. Собираем заказ — после отправки пришлём трек-номер в этот чат.",
+    OrderStatus.ASSEMBLING.value: "Заказ собирается. После отправки пришлём трек-номер в этот чат.",
+    OrderStatus.SHIPPED.value: "Заказ отправлен. Трек-номер указан в карточке заказа — по нему можно отслеживать посылку.",
     OrderStatus.DELIVERED.value: "Заказ получен. Спасибо за покупку!",
     OrderStatus.CANCELLED.value: "Заказ отменён. Подробности — в карточке заказа.",
 }
+
+
+def _order_flow_blocks() -> list[Any]:
+    blocks: list[Any] = [
+        divider(),
+        paragraph(bold("Как проходит заказ")),
+    ]
+    for index, step in enumerate(_ORDER_FLOW_STEPS, 1):
+        blocks.append(paragraph(f"{index}. {step}"))
+    return blocks
+
+
+def _order_flow_fallback() -> list[str]:
+    return [
+        "<b>Как проходит заказ</b>",
+        *(f"{index}. {esc(step)}" for index, step in enumerate(_ORDER_FLOW_STEPS, 1)),
+    ]
 
 
 def _order_status_hint(order: Order) -> str:
@@ -1092,6 +1117,12 @@ def summary_screen(
         and summary.totals.delivery == 0
     ):
         blocks.append(paragraph("Доставка бесплатная."))
+    next_steps = (
+        "После подтверждения вы получите реквизиты для оплаты. Продавец проверит "
+        "оплату, соберёт и отправит заказ, а трек-номер придёт в этот чат и появится "
+        "в разделе «Мои заказы»."
+    )
+    blocks.append(paragraph(next_steps))
     buttons = [
         [cb("Подтвердить заказ", "co:confirm", "success")],
         [cb("Изменить данные", "co:edit_menu")],
@@ -1117,6 +1148,7 @@ def summary_screen(
         fallback.append(f"День рождения: {esc(customer.birthday)}")
     if customer.comment:
         fallback.append(f"Комментарий: {esc(customer.comment)}")
+    fallback.append(esc(next_steps))
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
@@ -1222,6 +1254,8 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
             delivery_text=_delivery_value(order.delivery_method, order.delivery_kopecks),
         )
     )
+    if kind != "cancelled":
+        blocks.extend(_order_flow_blocks())
     buttons: list[list[Btn]] = []
     if kind in {"awaiting_payment", "payment_failed"}:
         buttons.append([cb("Я оплатил", f"pay:{order.id}", "success")])
@@ -1259,6 +1293,8 @@ def payment_screen(settings: Settings, order: Order, *, kind: str = "awaiting_pa
         fallback.append("Оплата пока не найдена. Проверьте перевод или напишите продавцу.")
     if kind == "cancelled":
         fallback.append("Заказ отменён, бронь снята.")
+    else:
+        fallback.extend(_order_flow_fallback())
     return Screen(blocks=blocks, buttons=buttons, fallback="\n".join(fallback))
 
 
@@ -1329,6 +1365,10 @@ def pending_screen(order: Order) -> Screen:
             "Скрин оплаты получен. Продавец проверит поступление вручную "
             "и подтвердит заказ."
         ),
+        paragraph(
+            "После подтверждения мы соберём и отправим заказ. Трек-номер придёт "
+            "в этот чат и появится в разделе «Мои заказы»."
+        ),
         paragraph(f"Заказ: {order.public_number}"),
         paragraph(f"Сумма: {format_rub(order.total_kopecks)}"),
         paragraph(f"Статус: {order.status_label}"),
@@ -1338,6 +1378,8 @@ def pending_screen(order: Order) -> Screen:
         f"Заказ: {esc(order.public_number)}",
         f"Сумма: {esc(format_rub(order.total_kopecks))}",
         "Скрин оплаты получен. Продавец проверит поступление вручную.",
+        "После подтверждения мы соберём и отправим заказ. Трек-номер придёт "
+        "в этот чат и появится в разделе «Мои заказы».",
     ]
     if order.payer_full_name:
         payer_note = (
@@ -1602,10 +1644,12 @@ def status_notification_screen(settings: Settings, order: Order, items: list[Ord
         OrderStatus.CANCELLED.value: "Заказ отменён",
         OrderStatus.PAYMENT_FAILED.value: "Оплата не поступила",
     }
+    status_hint = _order_status_hint(order)
     blocks: list[Any] = [
         heading(headings.get(order.status, "Статус заказа изменён")),
         paragraph(f"Заказ: {order.public_number}"),
         paragraph(f"Статус: {order.status_label}"),
+        paragraph(status_hint),
     ]
     if order.track_number:
         blocks.append(paragraph(["Трек-номер: ", code(order.track_number)]))
@@ -1628,45 +1672,79 @@ def status_notification_screen(settings: Settings, order: Order, items: list[Ord
         buttons.append([link("Связаться", contact)])
     if order.status in {OrderStatus.AWAITING_PAYMENT.value, OrderStatus.PAYMENT_FAILED.value}:
         buttons.insert(0, [cb("Я оплатил", f"pay:{order.id}", "success")])
+    fallback = [
+        f"<b>{esc(headings.get(order.status, 'Статус заказа изменён'))}</b>",
+        f"Заказ: {esc(order.public_number)}",
+        f"Статус: {esc(order.status_label)}",
+        esc(status_hint),
+    ]
+    if order.track_number:
+        fallback.append(f"Трек-номер: {esc(order.track_number)}")
+    fallback.append(f"Сумма: {esc(format_rub(order.total_kopecks))}")
     return Screen(
         blocks=blocks,
         buttons=buttons,
-        fallback=(
-            f"<b>{esc(headings.get(order.status, 'Статус заказа изменён'))}</b>\n"
-            f"Заказ: {esc(order.public_number)}\n"
-            f"Статус: {esc(order.status_label)}\n"
-            f"Сумма: {esc(format_rub(order.total_kopecks))}"
-        ),
+        fallback="\n".join(fallback),
     )
 
 
 def help_screen(settings: Settings) -> Screen:
     blocks: list[Any] = [
         heading("Помощь"),
+        heading("Как проходит заказ", size=3),
         paragraph(
-            "Оплата проходит вручную: после заказа вы получаете реквизиты, "
-            "переводите сумму и нажимаете «Я оплатил». Продавец проверяет поступление "
-            "и подтверждает заказ. Бот не подтверждает оплату автоматически."
+            "1. Оформляете заказ и получаете реквизиты для оплаты."
         ),
         paragraph(
-            "Если ошиблись с данными или нужен другой способ доставки, напишите продавцу."
+            "2. Переводите сумму, нажимаете «Я оплатил», указываете ФИО плательщика "
+            "и присылаете скрин оплаты."
+        ),
+        paragraph(
+            "3. Продавец вручную проверяет поступление и подтверждает заказ."
+        ),
+        paragraph(
+            "4. Мы собираем и отправляем заказ выбранной службой доставки."
+        ),
+        paragraph(
+            "5. После отправки присылаем трек-номер в этот чат — он также появляется "
+            "в разделе «Мои заказы»."
+        ),
+        paragraph(
+            "6. После получения посылки продавец обновит статус заказа на «Получен»."
         ),
     ]
+    blocks.append(divider())
+    blocks.append(
+        paragraph("Бот не подтверждает оплату автоматически — это делает продавец.")
+    )
     if settings.privacy_url:
         blocks.append(paragraph(["Политика данных: ", settings.privacy_url]))
+    blocks.append(paragraph(
+        "Если ошиблись с данными или нужен другой способ доставки, напишите продавцу."
+    ))
     buttons: list[list[Btn]] = []
     contact = settings.owner_contact_url()
     if contact:
         buttons.append([link("Связаться с продавцом", contact)])
     buttons.append([cb("Назад", "menu"), cb("Мои заказы", "orders:1")])
+    fallback = [
+        "<b>Помощь</b>",
+        "<b>Как проходит заказ</b>",
+        "1. Оформляете заказ и получаете реквизиты для оплаты.",
+        "2. Переводите сумму, нажимаете «Я оплатил», указываете ФИО плательщика "
+        "и присылаете скрин оплаты.",
+        "3. Продавец вручную проверяет поступление и подтверждает заказ.",
+        "4. Мы собираем и отправляем заказ выбранной службой доставки.",
+        "5. После отправки присылаем трек-номер в этот чат — он также появляется "
+        "в разделе «Мои заказы».",
+        "6. После получения посылки продавец обновит статус заказа на «Получен».",
+        "Бот не подтверждает оплату автоматически — это делает продавец.",
+        "Если ошиблись с данными или нужен другой способ доставки, напишите продавцу.",
+    ]
     return Screen(
         blocks=blocks,
         buttons=buttons,
-        fallback=(
-            "<b>Помощь</b>\n"
-            "Оплата вручную: реквизиты, перевод, «Я оплатил», проверка продавцом.\n"
-            "Продавец сам подтверждает оплату."
-        ),
+        fallback="\n".join(fallback),
     )
 
 

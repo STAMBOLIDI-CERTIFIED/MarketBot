@@ -293,6 +293,43 @@ def test_payment_screens_ask_payer_and_identify_receipt_order(shop, make_order):
     assert f"owner:receipt:{order.id}" in owner_callbacks
 
 
+def test_order_flow_explains_track_number_after_checkout(shop, make_order):
+    repo, _service, settings, _db = shop
+    order, _product, _ = make_order()
+    items = repo.get_order_items(order.id)
+
+    payment_text = ui.payment_screen(settings, order).plain_text()
+    assert "Как проходит заказ" in payment_text
+    assert "Продавец проверит поступление оплаты и подтвердит заказ" in payment_text
+    assert "пришлём трек-номер в этот чат" in payment_text
+    assert "в разделе «Мои заказы»" in payment_text
+    assert "«Получен»" in payment_text
+
+    pending_text = ui.pending_screen(order).plain_text()
+    assert "Трек-номер придёт в этот чат" in pending_text
+    assert "в разделе «Мои заказы»" in pending_text
+
+    confirmed = replace(order, status=OrderStatus.CONFIRMED.value)
+    assert "пришлём трек-номер" in ui.order_detail_screen(
+        settings, confirmed, items
+    ).plain_text()
+
+    shipped = replace(
+        order,
+        status=OrderStatus.SHIPPED.value,
+        track_number="CDEK1234567",
+    )
+    notification = ui.status_notification_screen(settings, shipped, items)
+    assert "Трек-номер: CDEK1234567" in notification.plain_text()
+    assert "трек-номер" in notification.plain_text().lower()
+    assert "CDEK1234567" in str(notification.rich_message().model_dump())
+
+    help_text = ui.help_screen(settings).plain_text()
+    assert "Как проходит заказ" in help_text
+    assert "присылаем трек-номер в этот чат" in help_text
+    assert "«Получен»" in help_text
+
+
 def test_checkout_and_edit_menu_have_no_manual_birthday_step(shop):
     _repo, _service, _settings, _db = shop
     customer = Customer.from_dict({"name": "Иванов Иван Иванович"})
