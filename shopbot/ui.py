@@ -1036,19 +1036,19 @@ def delivery_screen(settings: Settings, customer: Customer, price: int) -> Scree
         [DELIVERY_LABELS[method.value], _method_price_text(method, price)]
         for method in DeliveryMethod
     ]
+    parcel_prices = (
+        "Яндекс и Озон: "
+        f"мелкая посылка — {format_rub(settings.delivery_small_kopecks)}, "
+        f"средняя — {format_rub(settings.delivery_medium_kopecks)}, "
+        f"крупная — {format_rub(settings.delivery_large_kopecks)}."
+    )
     blocks: list[Any] = [
         heading("Способ доставки"),
         paragraph(
             "Доставка СДЭК, Яндекс или Озон. "
             "Стоимость СДЭК сообщат при получении."
         ),
-        paragraph(
-            "Для служб Яндекс и Озон: мелкая единица = 1, средняя = 5, крупная = 20. "
-            "5–9 единиц — 1 средняя посылка, 10–14 — 2 средние, 15–19 — 3 средние; "
-            "от 20 единиц — крупные посылки, остаток поглощается. "
-            "Первая (самая крупная) посылка — по полному тарифу, "
-            "каждая следующая — половина тарифа с округлением до 100 ₽."
-        ),
+        paragraph(parcel_prices),
         table(["Способ", "Стоимость"], rows, ["left", "right"]),
     ]
     if settings.free_delivery_from_kopecks and price == 0:
@@ -1070,7 +1070,7 @@ def delivery_screen(settings: Settings, customer: Customer, price: int) -> Scree
             ]
         )
     buttons.append([cb("Назад", "co:back")])
-    fallback = ["<b>Способ доставки</b>"]
+    fallback = ["<b>Способ доставки</b>", esc(parcel_prices)]
     for method in DeliveryMethod:
         fallback.append(
             f"• {DELIVERY_LABELS[method.value]} — {esc(_method_price_text(method, price))}"

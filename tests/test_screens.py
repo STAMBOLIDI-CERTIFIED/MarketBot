@@ -429,6 +429,11 @@ def test_delivery_screen_offers_three_methods_and_cdek_payable_on_receipt(shop):
     assert "ВБ" not in text
     assert "Озон" in text
     assert "500 ₽" in text
+    assert "мелкая посылка — 300 ₽" in text
+    assert "средняя — 500 ₽" in text
+    assert "крупная — 1 000 ₽" in text
+    assert "мелкая единица" not in text
+    assert "каждая следующая" not in text
     assert "Почта" not in text
     assert "Курьер" not in text
 
