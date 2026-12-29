@@ -6,7 +6,14 @@ from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware, Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
-from aiogram.types import BotCommand, TelegramObject, Update
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    TelegramObject,
+    Update,
+)
 
 from .config import Settings
 from .db import Database
@@ -58,7 +65,7 @@ def create_dispatcher(
     return dp, handlers
 
 
-async def set_commands(bot: Bot) -> None:
+async def set_commands(bot: Bot, owner_id: int = 0) -> None:
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Меню магазина"),
@@ -66,9 +73,25 @@ async def set_commands(bot: Bot) -> None:
             BotCommand(command="help", description="Помощь"),
             BotCommand(command="cancel", description="Отменить действие"),
             BotCommand(command="id", description="Показать ID чата"),
-            BotCommand(command="admin", description="Админка (для продавца)"),
-        ]
+        ],
+        scope=BotCommandScopeDefault(),
     )
+    if not owner_id:
+        return
+    try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Заказы и админка"),
+                BotCommand(command="admin", description="Админка"),
+                BotCommand(command="menu", description="Заказы и админка"),
+                BotCommand(command="help", description="Помощь"),
+                BotCommand(command="cancel", description="Отменить действие"),
+                BotCommand(command="id", description="Показать ID чата"),
+            ],
+            scope=BotCommandScopeChat(chat_id=owner_id),
+        )
+    except TelegramBadRequest as exc:
+        logger.warning("cannot set owner commands for chat %s: %s", owner_id, exc)
 
 
 async def check_channel_access(bot: Bot, settings: Settings) -> None:
@@ -123,7 +146,7 @@ async def main() -> None:
         if not settings.bot_username:
             settings.bot_username = me.username or ""
         logger.info("bot @%s is starting", me.username)
-        await set_commands(bot)
+        await set_commands(bot, settings.owner_id)
         await check_channel_access(bot, settings)
 
         renderer = Renderer(bot, settings)

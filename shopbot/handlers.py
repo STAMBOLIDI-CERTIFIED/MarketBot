@@ -86,7 +86,6 @@ EDIT_FIELD_DB = {
 }
 
 KNOWN_STATUSES = {status.value for status in OrderStatus}
-PRIVATE_ONLY_MESSAGE = "Бот работает только в личных сообщениях канала."
 
 
 class CallbackAlert(Exception):
@@ -334,13 +333,6 @@ class BotHandlers:
             and ctx.user_id == self.settings.owner_id
         )
 
-    def _is_blocked_private(self, ctx: Ctx) -> bool:
-        return (
-            ctx.chat_type == "private"
-            and not ctx.is_dm
-            and ctx.user_id != self.settings.owner_id
-        )
-
     # ---------- message entry ----------
 
     async def on_message(self, message: Message) -> None:
@@ -348,16 +340,6 @@ class BotHandlers:
         if ctx is None:
             return
         if ctx.chat_type != "private" and not ctx.is_dm:
-            return
-        if self._is_blocked_private(ctx):
-            try:
-                await self.renderer.send_screen(
-                    ctx.chat_id,
-                    None,
-                    ui.private_only_screen(PRIVATE_ONLY_MESSAGE),
-                )
-            except Exception:
-                logger.exception("failed to send private access notice")
             return
         try:
             if message.photo or message.document:
@@ -494,9 +476,6 @@ class BotHandlers:
             return
         if ctx.chat_type != "private" and not ctx.is_dm:
             await self._answer(callback, "Этот чат не поддерживается.", True)
-            return
-        if self._is_blocked_private(ctx):
-            await self._answer(callback, PRIVATE_ONLY_MESSAGE, True)
             return
         await self._answer(callback)
         try:

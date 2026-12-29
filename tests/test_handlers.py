@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 from aiogram.types import (
     Birthdate,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
     BufferedInputFile,
     CallbackQuery,
     Chat,
@@ -19,7 +21,8 @@ from aiogram.types import (
 )
 
 from shopbot import reports, ui
-from shopbot.handlers import BotHandlers, Ctx, PRIVATE_ONLY_MESSAGE
+from shopbot.app import set_commands
+from shopbot.handlers import BotHandlers, Ctx
 from shopbot.models import OrderStatus
 from shopbot.money import format_rub
 from shopbot.renderer import Renderer
@@ -581,7 +584,7 @@ def test_channel_dm_uses_topic_user_and_continues_checkout(shop):
     asyncio.run(run())
 
 
-def test_private_chat_blocks_non_owner_messages_and_callbacks(shop):
+def test_private_chat_allows_buyers_to_order_but_hides_admin(shop):
     repo, service, settings, _db = shop
     settings.owner_id = 999
     renderer = FakeRenderer()
@@ -590,21 +593,96 @@ def test_private_chat_blocks_non_owner_messages_and_callbacks(shop):
 
     async def run():
         await handlers.on_message(private_message(1, "/start"))
-        assert len(renderer.sent) == 1
-        assert renderer.sent[0][:2] == (1, None)
-        assert PRIVATE_ONLY_MESSAGE in renderer.sent[0][2].plain_text()
-        assert "Каталог" not in renderer.sent[0][2].plain_text()
-        assert repo.get_session(1) is None
+        session = repo.get_session(1)
+        assert session is not None
+        assert session.state == "menu"
 
-        callback = FakeCallback(1, f"add:{product.id}")
-        await handlers.on_callback(callback)
-        assert callback.answers == [(PRIVATE_ONLY_MESSAGE, True)]
-        assert service.get_cart(1).is_empty
-        assert repo.get_session(1) is None
-        assert len(renderer.sent) == 1
-        assert not renderer.edited
+        screen = renderer.sent[-1][2]
+        text = screen.plain_text()
+        assert "Админка" not in text
+        callbacks = [
+            button.callback_data for row in screen.buttons for button in row
+        ]
+        assert "catalog" in callbacks
+        assert "cart" in callbacks
+        assert not any(
+            callback and callback.startswith(("admin:", "owner:"))
+            for callback in callbacks
+        )
+
+        add = FakeCallback(1, f"add:{product.id}")
+        await handlers.on_callback(add)
+        assert add.answers == [(None, False)]
+        assert not service.get_cart(1).is_empty
+        assert repo.get_session(1).state == "cart"
+
+        checkout = FakeCallback(1, "checkout")
+        await handlers.on_callback(checkout)
+        assert checkout.answers == [(None, False)]
+        assert repo.get_session(1).state == "consent"
+
+        admin = FakeCallback(1, "admin:menu")
+        await handlers.on_callback(admin)
+        assert admin.answers == [(None, False)]
+        assert repo.get_session(1).state == "consent"
+        error_screen = renderer.edited[-1][2]
+        assert "Доступно только продавцу." in error_screen.plain_text()
+        admin_callbacks = [
+            button.callback_data
+            for row in error_screen.buttons
+            for button in row
+        ]
+        assert "menu" in admin_callbacks
+        assert not any(
+            callback and callback.startswith(("admin:", "owner:"))
+            for callback in admin_callbacks
+        )
+
+        await handlers.on_message(private_message(1, "/admin"))
+        assert repo.get_session(1).state == "consent"
+        message_screen = renderer.sent[-1][2]
+        assert "Доступно только продавцу." in message_screen.plain_text()
+        assert not any(
+            button.callback_data and button.callback_data.startswith(("admin:", "owner:"))
+            for row in message_screen.buttons
+            for button in row
+        )
+
+        owner_action = FakeCallback(1, "owner:confirm:1")
+        await handlers.on_callback(owner_action)
+        assert owner_action.answers == [(None, False)]
+        assert repo.get_session(1).state == "consent"
+        assert "Доступно только продавцу." in renderer.edited[-1][2].plain_text()
 
     asyncio.run(run())
+
+
+def test_set_commands_hides_admin_from_buyers_and_shows_to_owner():
+    calls: list[tuple[list[object], object]] = []
+
+    class CommandBot:
+        async def set_my_commands(self, commands, scope=None):
+            calls.append((commands, scope))
+            return True
+
+    async def run():
+        await set_commands(CommandBot(), owner_id=999)
+
+    asyncio.run(run())
+    assert len(calls) == 2
+
+    buyer_commands, buyer_scope = calls[0]
+    assert isinstance(buyer_scope, BotCommandScopeDefault)
+    buyer_names = [command.command for command in buyer_commands]
+    assert "start" in buyer_names
+    assert "admin" not in buyer_names
+
+    owner_commands, owner_scope = calls[1]
+    assert isinstance(owner_scope, BotCommandScopeChat)
+    assert owner_scope.chat_id == 999
+    owner_names = [command.command for command in owner_commands]
+    assert "start" in owner_names
+    assert "admin" in owner_names
 
 
 def test_owner_start_opens_admin_order_shortcuts(shop):

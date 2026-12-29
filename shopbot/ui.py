@@ -164,13 +164,6 @@ def error_screen(message: str, *, back_data: str = "menu", back_text: str = "В 
     )
 
 
-def private_only_screen(message: str) -> Screen:
-    return Screen(
-        blocks=[heading("Доступ ограничен"), paragraph(bold(message))],
-        fallback=f"<b>Доступ ограничен</b>\n{esc(message)}",
-    )
-
-
 def paragraph(text: Any) -> InputRichBlockParagraph:
     return InputRichBlockParagraph(text=text)
 
