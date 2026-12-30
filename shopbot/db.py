@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 try:
     import psycopg as _psycopg
@@ -13,6 +14,8 @@ try:
 except ImportError:  # SQLite-режим может работать и без установленного psycopg
     _psycopg = None  # type: ignore[assignment]
     _dict_row = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 POSTGRES_SCHEMA_PATH = Path(__file__).with_name("schema_postgres.sql")
@@ -82,19 +85,16 @@ class Database:
     def __init__(self, path: str | Path, *, database_url: str | None = None) -> None:
         self.path = Path(path)
         self._lock = RLock()
-        self.is_postgres = bool((database_url or "").strip())
+        self._database_url = (database_url or "").strip()
+        self._tx_depth = 0
+        self.is_postgres = bool(self._database_url)
         if self.is_postgres:
             if _psycopg is None:
                 raise RuntimeError(
                     "DATABASE_URL задан, но psycopg не установлен. "
                     "Установите зависимости: pip install -r requirements.txt"
                 )
-            self.conn: Any = _psycopg.connect(
-                database_url,
-                autocommit=True,
-                row_factory=_dict_row,
-                connect_timeout=10,
-            )
+            self.conn: Any = self._connect_postgres()
             return
 
         if str(self.path) != ":memory:":
@@ -118,6 +118,59 @@ class Database:
                 os.chmod(self.path, 0o600)
             except OSError:
                 pass
+
+    def _connect_postgres(self) -> Any:
+        return _psycopg.connect(
+            self._database_url,
+            autocommit=True,
+            row_factory=_dict_row,
+            connect_timeout=10,
+        )
+
+    def _connection_broken(self) -> bool:
+        return bool(
+            getattr(self.conn, "closed", False)
+            or getattr(self.conn, "broken", False)
+        )
+
+    def _reconnect_postgres(self) -> None:
+        old_conn = getattr(self, "conn", None)
+        if old_conn is not None and not getattr(old_conn, "closed", False):
+            try:
+                old_conn.close()
+            except Exception:
+                pass
+        self.conn = self._connect_postgres()
+
+    def _ensure_connection(self) -> None:
+        if self.is_postgres and self._connection_broken():
+            logger.warning("PostgreSQL connection is closed; reconnecting")
+            self._reconnect_postgres()
+
+    def _run_postgres(self, operation: Callable[[Any], Any]) -> Any:
+        if self._tx_depth:
+            return operation(self.conn)
+        self._ensure_connection()
+        try:
+            return operation(self.conn)
+        except _psycopg.OperationalError:
+            logger.warning("PostgreSQL connection lost; reconnecting")
+            self._reconnect_postgres()
+            return operation(self.conn)
+
+    def _rollback_postgres(self) -> None:
+        try:
+            if self._connection_broken():
+                logger.warning("PostgreSQL connection is closed during rollback; reconnecting")
+                self._reconnect_postgres()
+            else:
+                self.conn.execute("ROLLBACK")
+        except Exception:
+            logger.warning("PostgreSQL rollback failed; reconnecting")
+            try:
+                self._reconnect_postgres()
+            except Exception:
+                logger.exception("PostgreSQL reconnect after rollback failure failed")
 
     def initialize(self) -> None:
         schema_path = POSTGRES_SCHEMA_PATH if self.is_postgres else SCHEMA_PATH
@@ -187,14 +240,31 @@ class Database:
     def transaction(self) -> Iterator[Any]:
         with self._lock:
             if self.is_postgres:
-                self.conn.execute("BEGIN")
+                self._ensure_connection()
+                try:
+                    self.conn.execute("BEGIN")
+                except _psycopg.OperationalError:
+                    logger.warning("PostgreSQL connection lost before transaction; reconnecting")
+                    self._reconnect_postgres()
+                    self.conn.execute("BEGIN")
+                self._tx_depth += 1
                 try:
                     yield self.conn
                 except BaseException:
-                    self.conn.execute("ROLLBACK")
+                    self._tx_depth -= 1
+                    self._rollback_postgres()
                     raise
                 else:
-                    self.conn.execute("COMMIT")
+                    self._tx_depth -= 1
+                    try:
+                        self.conn.execute("COMMIT")
+                    except Exception:
+                        logger.warning("PostgreSQL commit failed; reconnecting")
+                        try:
+                            self._reconnect_postgres()
+                        except Exception:
+                            logger.exception("PostgreSQL reconnect after commit failure failed")
+                        raise
                 return
 
             self.conn.execute("BEGIN IMMEDIATE")
@@ -208,7 +278,9 @@ class Database:
 
     def _execute(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> Any:
         if self.is_postgres:
-            return self.conn.execute(_postgres_sql(sql), params)
+            return self._run_postgres(
+                lambda conn: conn.execute(_postgres_sql(sql), params)
+            )
         return self.conn.execute(sql, params)
 
     def execute(
@@ -220,21 +292,34 @@ class Database:
     def executemany(self, sql: str, params: list[tuple[Any, ...]]) -> Any:
         with self._lock:
             if self.is_postgres:
-                cur = self.conn.cursor()
-                cur.executemany(_postgres_sql(sql), params)
-                return cur
+                def operation(conn: Any) -> Any:
+                    cur = conn.cursor()
+                    cur.executemany(_postgres_sql(sql), params)
+                    return cur
+
+                return self._run_postgres(operation)
             return self.conn.executemany(sql, params)
 
     def fetchone(
         self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()
     ) -> Any | None:
         with self._lock:
+            if self.is_postgres:
+                return self._run_postgres(
+                    lambda conn: conn.execute(_postgres_sql(sql), params).fetchone()
+                )
             return self._execute(sql, params).fetchone()
 
     def fetchall(
         self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()
     ) -> list[Any]:
         with self._lock:
+            if self.is_postgres:
+                return list(
+                    self._run_postgres(
+                        lambda conn: conn.execute(_postgres_sql(sql), params).fetchall()
+                    )
+                )
             return list(self._execute(sql, params).fetchall())
 
     def scalar(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> Any:
