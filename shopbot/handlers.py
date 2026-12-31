@@ -780,7 +780,7 @@ class BotHandlers:
             data_now = self._data(ctx)
             for key in ("customer", "checkout_token", "return_to_summary"):
                 data_now.pop(key, None)
-            await self._save(ctx, State.CART.value, data_now)
+            self._save(ctx, State.CART.value, data_now)
             await self._show_cart(ctx, note="Корзина очищена.", new=False)
             return
         raise CallbackAlert("Кнопка устарела. Откройте меню заново.")

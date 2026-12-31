@@ -181,6 +181,39 @@ def test_add_to_cart_edits_product_screen(shop):
     asyncio.run(run())
 
 
+def test_cart_clear_confirmation_clears_cart_without_error(shop):
+    repo, service, settings, _db = shop
+    settings.owner_id = 999
+    renderer = FakeRenderer()
+    handlers = BotHandlers(settings, repo, service, renderer)
+    product = repo.products(active_only=True)[0]
+    repo.add_to_cart(1, product.id, 1)
+    repo.save_session(
+        user_id=1,
+        chat_id=1,
+        topic_id=None,
+        state="cart",
+        data={"customer": {"name": "Иван"}, "checkout_token": "tok"},
+        message_id=50,
+    )
+    callback = FakeCallback(1, "cart:clear_yes")
+
+    async def run():
+        await handlers.on_callback(callback)
+
+    asyncio.run(run())
+    assert callback.answers == [(None, False)]
+    assert service.get_cart(1).is_empty
+    session = repo.get_session(1)
+    assert session is not None
+    assert session.state == "cart"
+    assert "customer" not in session.data
+    assert "checkout_token" not in session.data
+    screen = renderer.edited[-1][2]
+    assert "Не получилось" not in screen.plain_text()
+    assert "Корзина" in screen.plain_text()
+
+
 def test_text_input_replaces_previous_bot_message(shop):
     repo, service, settings, _db = shop
     renderer = FakeRenderer()
