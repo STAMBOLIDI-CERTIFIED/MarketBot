@@ -38,9 +38,9 @@ def test_payment_details_have_defaults_when_env_missing(monkeypatch, tmp_path):
     for key in ("PAYMENT_BANK", "PAYMENT_RECIPIENT", "PAYMENT_CARD", "PAYMENT_PHONE"):
         monkeypatch.delenv(key, raising=False)
     settings = Settings.load(env_file=tmp_path / "missing.env")
-    assert settings.payment_bank == "Т-Банк"
-    assert settings.payment_recipient == "Анвар Т"
-    assert settings.payment_phone == "+79256433292"
+    assert settings.payment_bank == "Сбер"
+    assert settings.payment_recipient == "Джонибек Турдиев"
+    assert settings.payment_phone == "+79396915050"
     assert settings.payment_card == ""
     assert settings.payment_configured() is True
 
